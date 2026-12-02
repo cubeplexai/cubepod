@@ -237,6 +237,10 @@ func cloneSandboxRecord(rec *SandboxRecord) *SandboxRecord {
 		t := *rec.LastActivityAt
 		cp.LastActivityAt = &t
 	}
+	if rec.PausedRetentionSeconds != nil {
+		v := *rec.PausedRetentionSeconds
+		cp.PausedRetentionSeconds = &v
+	}
 	return &cp
 }
 
