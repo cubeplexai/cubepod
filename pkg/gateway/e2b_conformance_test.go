@@ -121,7 +121,7 @@ func TestE2BWireConformance_LifecycleAndSchemas(t *testing.T) {
 	if err := json.NewDecoder(detailResp.Body).Decode(&detailMap); err != nil {
 		t.Fatalf("failed to decode detail map: %v", err)
 	}
-	requiredDetailFields := []string{"templateID", "sandboxID", "clientID", "startedAt", "endAt", "envdVersion", "cpuCount", "memoryMB", "diskSizeMB", "pausedRetentionSeconds"}
+	requiredDetailFields := []string{"templateID", "sandboxID", "clientID", "startedAt", "endAt", "envdVersion", "cpuCount", "memoryMB", "diskSizeMB", "pausedRetentionSeconds", "expiresAt"}
 	for _, f := range requiredDetailFields {
 		if _, ok := detailMap[f]; !ok {
 			t.Fatalf("missing required E2B SandboxDetail field %q in GET response", f)

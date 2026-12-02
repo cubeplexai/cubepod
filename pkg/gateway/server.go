@@ -48,6 +48,7 @@ type SandboxRecord struct {
 	MemoryMB               int                         `json:"memoryMB"`
 	DiskSizeMB             int                         `json:"diskSizeMB"`
 	PausedRetentionSeconds *int                        `json:"pausedRetentionSeconds"`
+	ExpiresAt              *time.Time                  `json:"expiresAt"`
 	EnvdPort               int                         `json:"envdPort"`
 	PoddURL                string                      `json:"poddURL,omitempty"`
 	RootfsGeneration       int64                       `json:"rootfsGeneration"`
