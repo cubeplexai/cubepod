@@ -241,6 +241,10 @@ func cloneSandboxRecord(rec *SandboxRecord) *SandboxRecord {
 		v := *rec.PausedRetentionSeconds
 		cp.PausedRetentionSeconds = &v
 	}
+	if rec.ExpiresAt != nil {
+		t := *rec.ExpiresAt
+		cp.ExpiresAt = &t
+	}
 	return &cp
 }
 
