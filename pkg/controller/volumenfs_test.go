@@ -593,3 +593,116 @@ func TestReconcileTransientGetPodPhaseErrorKeepsLeaseAndPod(t *testing.T) {
 		t.Fatalf("box must stay Running, got %+v ok=%v", st, ok)
 	}
 }
+
+func TestReconcileRunningPodIPs_RebindsVolumeNFSLease(t *testing.T) {
+	ctx := context.Background()
+	sharedID := "0123456789abcdef0123456789abcdef"
+	blockID := "fedcba9876543210fedcba9876543210"
+	nfs, _, settings := nfsTestSettings(t, controller.FakeVolumeNFSLookup{ClusterIP: "10.96.10.20", Ready: true})
+	r := controller.NewReconciler(controller.WithVolumeNFS(settings))
+	r.RegisterTemplate("fc", v1alpha1.PodTemplateSpec{RuntimeClassName: "kata-fc", Image: "ubuntu:24.04"})
+	mem := r.KubeClient().(*controller.MemoryKubeClient)
+	if err := mem.EnsurePVC(ctx, controller.BlockPVCManifest{
+		Name:      "cubepod-vol-" + blockID,
+		Namespace: r.Namespace(),
+		Size:      "10Gi",
+		Annotations: map[string]string{
+			controller.PVCAnnotationAttachedSandbox: "box-fc-drift",
+		},
+	}); err != nil {
+		t.Fatalf("EnsurePVC block volume: %v", err)
+	}
+	spec := v1alpha1.PodBoxSpec{
+		TemplateRef:  "fc",
+		DesiredState: v1alpha1.DesiredStateRunning,
+		VolumeMounts: []v1alpha1.VolumeMount{
+			{VolumeID: sharedID, Type: v1alpha1.VolumeTypeShared, PVCName: "cubepod-volumes", Path: "/data", SubPath: sharedID + "/data"},
+			{VolumeID: blockID, Type: v1alpha1.VolumeTypeBlock, PVCName: "cubepod-vol-" + blockID, Path: "/workspace"},
+		},
+	}
+	st, err := r.Reconcile(ctx, "box-fc-drift", spec)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	leaseID := leaseIDFromReconciler(t, r, "10.96.10.20:/")
+	if leaseID == "" {
+		t.Fatal("expected non-empty lease ID")
+	}
+
+	// Simulate Pod IP drift in Kubernetes.
+	podKey := r.Namespace() + "/" + st.PodName
+	pod, exists := mem.Pods[podKey]
+	if !exists {
+		t.Fatalf("expected pod %s in MemoryKubeClient", podKey)
+	}
+	pod.PodIP = "10.1.39.184"
+	mem.Pods[podKey] = pod
+
+	updated := r.ReconcileRunningPodIPs(ctx)
+	if len(updated) != 1 || updated[0] != "box-fc-drift" {
+		t.Fatalf("updated = %v; want [box-fc-drift]", updated)
+	}
+
+	lease, ok := nfs.Store.Get(leaseID)
+	if !ok {
+		t.Fatalf("lease %s missing after PodIP sync", leaseID)
+	}
+	if lease.PodIP != "10.1.39.184" {
+		t.Fatalf("lease PodIP = %q; want 10.1.39.184", lease.PodIP)
+	}
+	if len(lease.VolumeIDs) != 1 || lease.VolumeIDs[0] != sharedID {
+		t.Fatalf("lease VolumeIDs = %v; want [%s] (block volume must be excluded)", lease.VolumeIDs, sharedID)
+	}
+}
+
+func TestReconcile_ReusingPod_RebindsVolumeNFSLeaseAndHandlesError(t *testing.T) {
+	ctx := context.Background()
+	sharedID := "0123456789abcdef0123456789abcdef"
+	nfs, ts, settings := nfsTestSettings(t, controller.FakeVolumeNFSLookup{ClusterIP: "10.96.10.20", Ready: true})
+	r := controller.NewReconciler(controller.WithVolumeNFS(settings))
+	r.RegisterTemplate("fc", v1alpha1.PodTemplateSpec{RuntimeClassName: "kata-fc", Image: "ubuntu:24.04"})
+	spec := v1alpha1.PodBoxSpec{
+		TemplateRef:  "fc",
+		DesiredState: v1alpha1.DesiredStateRunning,
+		VolumeMounts: []v1alpha1.VolumeMount{
+			{VolumeID: sharedID, Type: v1alpha1.VolumeTypeShared, PVCName: "cubepod-volumes", Path: "/data", SubPath: sharedID + "/data"},
+		},
+	}
+
+	st1, err := r.Reconcile(ctx, "box-fc-reuse", spec)
+	if err != nil {
+		t.Fatalf("initial Reconcile: %v", err)
+	}
+	leaseID := leaseIDFromReconciler(t, r, "10.96.10.20:/")
+
+	// Simulate Pod IP drift in Kubernetes, then re-Reconcile (reusingPod path).
+	mem := r.KubeClient().(*controller.MemoryKubeClient)
+	podKey := r.Namespace() + "/" + st1.PodName
+	pod := mem.Pods[podKey]
+	pod.PodIP = "10.1.39.210"
+	mem.Pods[podKey] = pod
+
+	st2, err := r.Reconcile(ctx, "box-fc-reuse", spec)
+	if err != nil {
+		t.Fatalf("second Reconcile (reusingPod): %v", err)
+	}
+	if st2.PodIP != "10.1.39.210" {
+		t.Fatalf("reused PodIP = %q; want 10.1.39.210", st2.PodIP)
+	}
+	lease, ok := nfs.Store.Get(leaseID)
+	if !ok || lease.PodIP != "10.1.39.210" {
+		t.Fatalf("lease after reusingPod = %+v (ok=%v); want PodIP 10.1.39.210", lease, ok)
+	}
+
+	// Now shut down the lease server and drift the IP again: reusingPod must surface the error.
+	ts.Close()
+	pod.PodIP = "10.1.39.211"
+	mem.Pods[podKey] = pod
+
+	if _, err := r.Reconcile(ctx, "box-fc-reuse", spec); err == nil {
+		t.Fatal("expected Reconcile to return error when VolumeNFS lease rebind fails")
+	}
+	if memSt, _ := r.GetBox("box-fc-reuse"); memSt.PodIP != "10.1.39.210" {
+		t.Fatalf("PodIP should remain 10.1.39.210 after lease rebind error, got %q", memSt.PodIP)
+	}
+}

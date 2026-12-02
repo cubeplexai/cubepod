@@ -148,6 +148,47 @@ func (c *RESTKubeClient) putPodBoxStatus(ctx context.Context, ns, name string, b
 	return nil
 }
 
+// UpdatePodBoxStatus updates only the /status subresource of a PodBox without
+// modifying Spec or Metadata. On 409 Conflict it returns ErrCASConflict instead
+// of force-overwriting concurrent mutations.
+func (c *RESTKubeClient) UpdatePodBoxStatus(ctx context.Context, box v1alpha1.PodBox) error {
+	ns := c.resolveNamespace(box.Metadata.Namespace)
+	box.Metadata.Namespace = ns
+	name := box.Metadata.Name
+	if name == "" {
+		return fmt.Errorf("PodBox metadata.name is required")
+	}
+	if box.APIVersion == "" {
+		box.APIVersion = "cubepod.io/v1alpha1"
+	}
+	if box.Kind == "" {
+		box.Kind = "PodBox"
+	}
+
+	statusURL := fmt.Sprintf("%s/apis/cubepod.io/v1alpha1/namespaces/%s/podboxes/%s/status", c.baseURL, ns, name)
+	statusPayload, err := json.Marshal(box)
+	if err != nil {
+		return fmt.Errorf("failed to marshal PodBox JSON for status update: %w", err)
+	}
+
+	statusResp, err := c.doRequest(ctx, http.MethodPut, statusURL, bytes.NewReader(statusPayload))
+	if err != nil {
+		return fmt.Errorf("UpdatePodBoxStatus PUT failed: %w", err)
+	}
+	defer statusResp.Body.Close()
+
+	if statusResp.StatusCode == http.StatusConflict {
+		statusBody, _ := io.ReadAll(statusResp.Body)
+		return fmt.Errorf("%w: UpdatePodBoxStatus PUT status failed: status 409 (%s)", ErrCASConflict, string(statusBody))
+	}
+	if statusResp.StatusCode != http.StatusOK && statusResp.StatusCode != http.StatusCreated {
+		statusBody, _ := io.ReadAll(statusResp.Body)
+		return fmt.Errorf("UpdatePodBoxStatus PUT status failed: status %d (%s)", statusResp.StatusCode, string(statusBody))
+	}
+
+	return nil
+}
+
 // GetPodBox retrieves a PodBox Custom Resource by namespace and name.
 func (c *RESTKubeClient) GetPodBox(ctx context.Context, namespace, name string) (*v1alpha1.PodBox, error) {
 	ns := c.resolveNamespace(namespace)

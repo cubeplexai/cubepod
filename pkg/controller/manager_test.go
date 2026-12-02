@@ -692,3 +692,169 @@ func TestControllerManager_ReconcilePhaseDurationMetrics(t *testing.T) {
 		t.Fatalf("expected JSON metrics key cubepod_reconcile_phase_duration_seconds, got keys %v", parsed)
 	}
 }
+
+type watchPodEvent struct {
+	eventType string
+	pod       controller.PodManifest
+}
+
+type watchableMemoryKubeClient struct {
+	*controller.MemoryKubeClient
+	events   chan watchPodEvent
+	started  chan string
+	startErr error
+}
+
+func (w *watchableMemoryKubeClient) WatchPods(ctx context.Context, _ string, labelSelector string, rv string, onEvent func(eventType string, pod controller.PodManifest)) (string, error) {
+	select {
+	case w.started <- labelSelector:
+	default:
+	}
+	if w.startErr != nil {
+		return rv, w.startErr
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return rv, ctx.Err()
+		case ev := <-w.events:
+			onEvent(ev.eventType, ev.pod)
+		}
+	}
+}
+
+func TestControllerManager_WatchPods_ImmediatePodIPSync(t *testing.T) {
+	memKube := controller.NewMemoryKubeClient()
+	wkc := &watchableMemoryKubeClient{
+		MemoryKubeClient: memKube,
+		events:           make(chan watchPodEvent, 8),
+		started:          make(chan string, 1),
+	}
+	r := controller.NewReconciler(
+		controller.WithKubeClient(wkc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st, err := r.Reconcile(ctx, "cpod-watch-drift", v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	})
+	if err != nil {
+		t.Fatalf("Reconcile failed: %v", err)
+	}
+	if st.PodIP == "" {
+		t.Fatal("expected initial PodIP")
+	}
+
+	// Long ticker interval (30s) proves IP sync is driven by real-time Watch, not polling.
+	mgr := controller.NewControllerManager(r, "127.0.0.1:0", 30*time.Second)
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- mgr.Start(ctx)
+	}()
+
+	select {
+	case sel := <-wkc.started:
+		if sel != "app.kubernetes.io/name=cubepod" {
+			t.Fatalf("WatchPods labelSelector = %q; want app.kubernetes.io/name=cubepod", sel)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("WatchPods did not start")
+	}
+
+	// Deliver back-to-back Pod MODIFIED events for the same pod to verify strict per-pod FIFO ordering.
+	for _, nextIP := range []string{"10.1.39.184", "10.1.39.185", "10.1.39.187"} {
+		wkc.events <- watchPodEvent{
+			eventType: "MODIFIED",
+			pod: controller.PodManifest{
+				Name: st.PodName,
+				Labels: map[string]string{
+					"app.kubernetes.io/name": "cubepod",
+					"pod.cubeplex.ai/box":    "cpod-watch-drift",
+				},
+				PodIP: nextIP,
+			},
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		box, getErr := memKube.GetPodBox(ctx, "cubepod-workloads", "cpod-watch-drift")
+		if getErr == nil && box != nil && box.Status.PodIP == "10.1.39.187" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	box, err := memKube.GetPodBox(ctx, "cubepod-workloads", "cpod-watch-drift")
+	if err != nil {
+		t.Fatalf("GetPodBox failed: %v", err)
+	}
+	if box.Status.PodIP != "10.1.39.187" {
+		t.Fatalf("PodBox.Status.PodIP = %q; want 10.1.39.187 via FIFO real-time watch", box.Status.PodIP)
+	}
+
+	// Also verify warmpool-claimed pod IP drift via the unified WatchPods stream.
+	if _, err := r.ReconcileWarmPool(ctx, "watch-pool", v1alpha1.PodWarmPoolSpec{
+		TemplateRef: "ubuntu:24.04",
+		Replicas:    1,
+	}); err != nil {
+		t.Fatalf("ReconcileWarmPool failed: %v", err)
+	}
+	warmSt, err := r.Reconcile(ctx, "cpod-warm-watch-drift", v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		WarmPoolRef:  "watch-pool",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	})
+	if err != nil {
+		t.Fatalf("Reconcile warm box failed: %v", err)
+	}
+
+	wkc.events <- watchPodEvent{
+		eventType: "MODIFIED",
+		pod: controller.PodManifest{
+			Name: warmSt.PodName,
+			Labels: map[string]string{
+				"app.kubernetes.io/name": "cubepod",
+				"pod.cubeplex.ai/box":    warmSt.PodName,
+				"cubepod.io/warmpool":    "watch-pool",
+				"cubepod.io/claimed":     "true",
+				"cubepod.io/claimed-by":  "cpod-warm-watch-drift",
+			},
+			PodIP: "10.1.39.186",
+		},
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		warmBox, getErr := memKube.GetPodBox(ctx, "cubepod-workloads", "cpod-warm-watch-drift")
+		if getErr == nil && warmBox != nil && warmBox.Status.PodIP == "10.1.39.186" && r.WarmPoolReadyCount() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	warmBox, err := memKube.GetPodBox(ctx, "cubepod-workloads", "cpod-warm-watch-drift")
+	if err != nil {
+		t.Fatalf("GetPodBox warm failed: %v", err)
+	}
+	if warmBox.Status.PodIP != "10.1.39.186" {
+		t.Fatalf("warm PodBox.Status.PodIP = %q; want 10.1.39.186 via real-time watch", warmBox.Status.PodIP)
+	}
+	if got := r.WarmPoolReadyCount(); got != 1 {
+		t.Fatalf("WarmPoolReadyCount = %d; want 1 after unified watch event", got)
+	}
+
+	cancel()
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("ControllerManager.Start returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ControllerManager.Start did not exit cleanly")
+	}
+}

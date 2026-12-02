@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -447,6 +448,10 @@ func (m *ControllerManager) ReconcileOnce(ctx context.Context) {
 		slog.Info("promoted provisioning sandboxes to running", "count", len(promoted), "names", promoted)
 	}
 
+	if synced := m.reconciler.ReconcileRunningPodIPs(ctx); len(synced) > 0 {
+		slog.Info("reconciled drifted pod IPs for running sandboxes", "count", len(synced), "names", synced)
+	}
+
 	paused, terminated := m.reconciler.ReapIdle(ctx, now)
 	if len(paused) > 0 || len(terminated) > 0 {
 		slog.Info("reap cycle executed", "paused", len(paused), "terminated", len(terminated))
@@ -488,7 +493,19 @@ func (m *ControllerManager) replenishWarmPool(ctx context.Context, poolName stri
 	}
 }
 
-func (m *ControllerManager) watchWarmPoolPodsLoop(ctx context.Context) {
+const (
+	podIPWatchWorkers     = 4
+	podIPWatchQueueSize   = 64
+	podIPWatchSyncTimeout = 10 * time.Second
+)
+
+func podIPWatchShard(podName string) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(podName))
+	return int(h.Sum32() % podIPWatchWorkers)
+}
+
+func (m *ControllerManager) watchPodsLoop(ctx context.Context) {
 	if m.reconciler == nil {
 		return
 	}
@@ -499,20 +516,55 @@ func (m *ControllerManager) watchWarmPoolPodsLoop(ctx context.Context) {
 	if !ok || watcher == nil {
 		return
 	}
+
+	// Dispatch Pod IP sync work asynchronously to per-pod-sharded worker queues with
+	// bounded concurrency and per-event timeouts. Sharding by pod.Name preserves strict
+	// FIFO ordering for back-to-back events of the same pod while preventing slow RPCs
+	// from stalling the watch stream reader.
+	ipSyncChs := make([]chan PodManifest, podIPWatchWorkers)
+	var ipSyncWG sync.WaitGroup
+	for i := range podIPWatchWorkers {
+		ch := make(chan PodManifest, podIPWatchQueueSize)
+		ipSyncChs[i] = ch
+		ipSyncWG.Add(1)
+		go func(shardCh <-chan PodManifest) {
+			defer ipSyncWG.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case pod := <-shardCh:
+					syncCtx, cancel := context.WithTimeout(ctx, podIPWatchSyncTimeout)
+					m.reconciler.SyncPodIP(syncCtx, pod)
+					cancel()
+				}
+			}
+		}(ch)
+	}
+	defer ipSyncWG.Wait()
+
 	ns := m.reconciler.Namespace()
 	var rv string
 	for ctx.Err() == nil {
-		nextRV, err := watcher.WatchPods(ctx, ns, "cubepod.io/warmpool", rv, func(eventType string, pod PodManifest) {
-			if pod.Labels == nil {
-				return
+		nextRV, err := watcher.WatchPods(ctx, ns, "app.kubernetes.io/name=cubepod", rv, func(eventType string, pod PodManifest) {
+			if pod.Labels != nil {
+				if poolName := pod.Labels["cubepod.io/warmpool"]; poolName != "" {
+					if eventType == "DELETED" || (eventType == "MODIFIED" && pod.Labels["cubepod.io/claimed"] == "true") {
+						_ = m.reconciler.SyncWarmPoolsFromKube(ctx, "")
+						m.reconciler.notifyWarmPoolReplenish(poolName)
+					}
+				}
 			}
-			poolName := pod.Labels["cubepod.io/warmpool"]
-			if poolName == "" {
-				return
-			}
-			if eventType == "DELETED" || (eventType == "MODIFIED" && pod.Labels["cubepod.io/claimed"] == "true") {
-				_ = m.reconciler.SyncWarmPoolsFromKube(ctx, "")
-				m.reconciler.notifyWarmPoolReplenish(poolName)
+			if (eventType == "ADDED" || eventType == "MODIFIED") && strings.TrimSpace(pod.PodIP) != "" {
+				if pod.Labels != nil && pod.Labels["cubepod.io/claimed"] == "false" {
+					return
+				}
+				shardCh := ipSyncChs[podIPWatchShard(pod.Name)]
+				select {
+				case shardCh <- pod:
+				default:
+					slog.Debug("pod IP sync queue full; deferring to periodic resync", "pod", pod.Name)
+				}
 			}
 		})
 		if ctx.Err() != nil {
@@ -573,7 +625,7 @@ func (m *ControllerManager) Start(ctx context.Context) error {
 		workersWG.Add(1)
 		go func() {
 			defer workersWG.Done()
-			m.watchWarmPoolPodsLoop(ctx)
+			m.watchPodsLoop(ctx)
 		}()
 	}
 

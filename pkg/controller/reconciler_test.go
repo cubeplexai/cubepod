@@ -4231,3 +4231,365 @@ func TestReconcile_EgressCertRotationWhenNearExpiry(t *testing.T) {
 		t.Fatal("expected near-expiry tls.crt (<1h remaining) to be rotated on Resume")
 	}
 }
+
+func TestReconcileRunningPodIPs_SyncsDriftedPodIP(t *testing.T) {
+	ctx := context.Background()
+	kc := controller.NewMemoryKubeClient()
+	r := controller.NewReconciler(
+		controller.WithKubeClient(kc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+
+	// 1. Cold-started running sandbox whose backing Pod IP drifts.
+	coldSpec := v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	}
+	coldStatus, err := r.Reconcile(ctx, "box-cold-drift", coldSpec)
+	if err != nil {
+		t.Fatalf("Reconcile cold box: %v", err)
+	}
+	if coldStatus.PodIP == "" {
+		t.Fatal("expected non-empty initial PodIP for cold box")
+	}
+
+	// 2. Warmpool-claimed running sandbox whose backing Pod IP drifts.
+	if _, err := r.ReconcileWarmPool(ctx, "drift-pool", v1alpha1.PodWarmPoolSpec{
+		TemplateRef: "ubuntu:24.04",
+		Replicas:    1,
+	}); err != nil {
+		t.Fatalf("ReconcileWarmPool: %v", err)
+	}
+	warmStatus, err := r.Reconcile(ctx, "box-warm-drift", v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		WarmPoolRef:  "drift-pool",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	})
+	if err != nil {
+		t.Fatalf("Reconcile warm box: %v", err)
+	}
+	if warmStatus.PodName == "" || warmStatus.PodIP == "" {
+		t.Fatalf("expected warm box PodName and PodIP, got %+v", warmStatus)
+	}
+
+	// 3. Paused sandbox should NOT be synced.
+	if _, err := r.Reconcile(ctx, "box-paused", coldSpec); err != nil {
+		t.Fatalf("Reconcile paused box: %v", err)
+	}
+	if _, err := r.Pause(ctx, "box-paused"); err != nil {
+		t.Fatalf("Pause box-paused: %v", err)
+	}
+
+	// Simulate Pod IP drift in Kubernetes for both running pods.
+	coldPod := kc.Pods["cubepod-workloads/"+coldStatus.PodName]
+	coldPod.PodIP = "10.1.39.184"
+	coldPod.NotReady = true // even during transient readiness probe failure, stale IP must be replaced
+	kc.Pods["cubepod-workloads/"+coldStatus.PodName] = coldPod
+
+	warmPod := kc.Pods["cubepod-workloads/"+warmStatus.PodName]
+	warmPod.PodIP = "10.1.39.185"
+	kc.Pods["cubepod-workloads/"+warmStatus.PodName] = warmPod
+
+	updated := r.ReconcileRunningPodIPs(ctx)
+	if len(updated) != 2 || updated[0] != "box-cold-drift" || updated[1] != "box-warm-drift" {
+		t.Fatalf("updated = %v; want [box-cold-drift box-warm-drift]", updated)
+	}
+
+	// Verify both in-memory cache and persisted Kubernetes PodBox reflect the new IPs.
+	for name, wantIP := range map[string]string{
+		"box-cold-drift": "10.1.39.184",
+		"box-warm-drift": "10.1.39.185",
+	} {
+		memSt, ok := r.GetBox(name)
+		if !ok || memSt.PodIP != wantIP {
+			t.Fatalf("%s in-memory PodIP = %q; want %q", name, memSt.PodIP, wantIP)
+		}
+		persisted, err := kc.GetPodBox(ctx, "cubepod-workloads", name)
+		if err != nil {
+			t.Fatalf("GetPodBox(%s): %v", name, err)
+		}
+		if persisted.Status.PodIP != wantIP {
+			t.Fatalf("%s persisted PodIP = %q; want %q", name, persisted.Status.PodIP, wantIP)
+		}
+	}
+
+	// Second pass with no further drift must be a no-op.
+	if again := r.ReconcileRunningPodIPs(ctx); len(again) != 0 {
+		t.Fatalf("expected no-op on second pass, got %v", again)
+	}
+}
+
+func TestSyncPodIP_RealTimeAndGuardrails(t *testing.T) {
+	ctx := context.Background()
+	kc := controller.NewMemoryKubeClient()
+	r := controller.NewReconciler(
+		controller.WithKubeClient(kc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+
+	status, err := r.Reconcile(ctx, "box-watch-ip", v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	origIP := status.PodIP
+
+	// Empty PodIP must be ignored (never clobber existing PodIP).
+	if r.SyncPodIP(ctx, controller.PodManifest{
+		Name:   status.PodName,
+		Labels: map[string]string{"pod.cubeplex.ai/box": "box-watch-ip"},
+		PodIP:  "",
+	}) {
+		t.Fatal("expected empty PodIP to be ignored")
+	}
+
+	// Mismatched PodName must be ignored.
+	if r.SyncPodIP(ctx, controller.PodManifest{
+		Name:   "stale-pod-name",
+		Labels: map[string]string{"pod.cubeplex.ai/box": "box-watch-ip"},
+		PodIP:  "10.1.39.200",
+	}) {
+		t.Fatal("expected mismatched PodName to be ignored")
+	}
+	if st, _ := r.GetBox("box-watch-ip"); st.PodIP != origIP {
+		t.Fatalf("PodIP changed unexpectedly: got %q, want %q", st.PodIP, origIP)
+	}
+
+	// Matching Pod with new IP updates immediately, even when NotReady=true.
+	if !r.SyncPodIP(ctx, controller.PodManifest{
+		Name:     status.PodName,
+		Labels:   map[string]string{"pod.cubeplex.ai/box": "box-watch-ip"},
+		PodIP:    "10.1.39.201",
+		NotReady: true,
+	}) {
+		t.Fatal("expected SyncPodIP to return true for drifted PodIP")
+	}
+	persisted, err := kc.GetPodBox(ctx, "cubepod-workloads", "box-watch-ip")
+	if err != nil {
+		t.Fatalf("GetPodBox: %v", err)
+	}
+	if persisted.Status.PodIP != "10.1.39.201" {
+		t.Fatalf("persisted PodIP = %q; want 10.1.39.201", persisted.Status.PodIP)
+	}
+}
+
+func TestReconcile_ReusingPod_RefreshesDriftedPodIP(t *testing.T) {
+	ctx := context.Background()
+	kc := controller.NewMemoryKubeClient()
+	r := controller.NewReconciler(
+		controller.WithKubeClient(kc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+
+	spec := v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	}
+	st1, err := r.Reconcile(ctx, "box-reuse-drift", spec)
+	if err != nil {
+		t.Fatalf("initial Reconcile: %v", err)
+	}
+
+	// Simulate Pod IP drift in Kubernetes while Pod remains Running.
+	pod := kc.Pods["cubepod-workloads/"+st1.PodName]
+	pod.PodIP = "10.1.39.222"
+	kc.Pods["cubepod-workloads/"+st1.PodName] = pod
+
+	st2, err := r.Reconcile(ctx, "box-reuse-drift", spec)
+	if err != nil {
+		t.Fatalf("second Reconcile: %v", err)
+	}
+	if st2.PodIP != "10.1.39.222" {
+		t.Fatalf("reused PodIP = %q; want 10.1.39.222", st2.PodIP)
+	}
+	persisted, err := kc.GetPodBox(ctx, "cubepod-workloads", "box-reuse-drift")
+	if err != nil {
+		t.Fatalf("GetPodBox: %v", err)
+	}
+	if persisted.Status.PodIP != "10.1.39.222" {
+		t.Fatalf("persisted PodIP = %q; want 10.1.39.222", persisted.Status.PodIP)
+	}
+}
+
+type failingStatusKubeClient struct {
+	*controller.MemoryKubeClient
+	failStatusErr error
+}
+
+func (f *failingStatusKubeClient) UpdatePodBoxStatus(ctx context.Context, box v1alpha1.PodBox) error {
+	if f.failStatusErr != nil {
+		return f.failStatusErr
+	}
+	return f.MemoryKubeClient.UpdatePodBoxStatus(ctx, box)
+}
+
+func TestSyncPodIP_DoesNotClobberConcurrentGatewayMutations(t *testing.T) {
+	ctx := context.Background()
+	kc := controller.NewMemoryKubeClient()
+	r := controller.NewReconciler(
+		controller.WithKubeClient(kc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+
+	// Case A: Gateway concurrently updates Spec (Lifecycle.IdleTimeoutSeconds) and Annotations
+	// in Kubernetes before Controller's next SyncFromKube.
+	stA, err := r.Reconcile(ctx, "box-concurrent-spec", v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		DesiredState: v1alpha1.DesiredStateRunning,
+		Lifecycle:    v1alpha1.LifecyclePolicy{IdleTimeoutSeconds: 300},
+	})
+	if err != nil {
+		t.Fatalf("Reconcile box A: %v", err)
+	}
+	liveA, err := kc.GetPodBox(ctx, "cubepod-workloads", "box-concurrent-spec")
+	if err != nil {
+		t.Fatalf("GetPodBox A: %v", err)
+	}
+	liveA.Spec.Lifecycle.IdleTimeoutSeconds = 3600
+	if liveA.Metadata.Annotations == nil {
+		liveA.Metadata.Annotations = map[string]string{}
+	}
+	liveA.Metadata.Annotations["cubepod.io/timeout-seconds"] = "3600"
+	if err := kc.UpsertPodBox(ctx, *liveA); err != nil {
+		t.Fatalf("Gateway UpsertPodBox A: %v", err)
+	}
+
+	if !r.SyncPodIP(ctx, controller.PodManifest{
+		Name:   stA.PodName,
+		Labels: map[string]string{"pod.cubeplex.ai/box": "box-concurrent-spec"},
+		PodIP:  "10.1.39.230",
+	}) {
+		t.Fatal("expected SyncPodIP to update drifted IP for box A")
+	}
+	afterA, err := kc.GetPodBox(ctx, "cubepod-workloads", "box-concurrent-spec")
+	if err != nil {
+		t.Fatalf("GetPodBox A after sync: %v", err)
+	}
+	if afterA.Status.PodIP != "10.1.39.230" {
+		t.Fatalf("box A PodIP = %q; want 10.1.39.230", afterA.Status.PodIP)
+	}
+	if afterA.Spec.Lifecycle.IdleTimeoutSeconds != 3600 {
+		t.Fatalf("box A IdleTimeoutSeconds = %d; want 3600 (must not clobber Gateway Spec)", afterA.Spec.Lifecycle.IdleTimeoutSeconds)
+	}
+	if afterA.Metadata.Annotations["cubepod.io/timeout-seconds"] != "3600" {
+		t.Fatalf("box A annotation clobbered: got %q", afterA.Metadata.Annotations["cubepod.io/timeout-seconds"])
+	}
+
+	// Case B: Gateway concurrently pauses the PodBox while Controller still caches Running.
+	stB, err := r.Reconcile(ctx, "box-concurrent-pause", v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	})
+	if err != nil {
+		t.Fatalf("Reconcile box B: %v", err)
+	}
+	liveB, err := kc.GetPodBox(ctx, "cubepod-workloads", "box-concurrent-pause")
+	if err != nil {
+		t.Fatalf("GetPodBox B: %v", err)
+	}
+	liveB.Spec.DesiredState = v1alpha1.DesiredStatePaused
+	liveB.Status.Phase = v1alpha1.PodBoxPhasePaused
+	liveB.Status.PodIP = ""
+	if err := kc.UpsertPodBox(ctx, *liveB); err != nil {
+		t.Fatalf("Gateway pause UpsertPodBox B: %v", err)
+	}
+
+	if r.SyncPodIP(ctx, controller.PodManifest{
+		Name:   stB.PodName,
+		Labels: map[string]string{"pod.cubeplex.ai/box": "box-concurrent-pause"},
+		PodIP:  "10.1.39.231",
+	}) {
+		t.Fatal("expected SyncPodIP to abort when live PodBox is Paused")
+	}
+	afterB, err := kc.GetPodBox(ctx, "cubepod-workloads", "box-concurrent-pause")
+	if err != nil {
+		t.Fatalf("GetPodBox B after sync: %v", err)
+	}
+	if afterB.Status.Phase != v1alpha1.PodBoxPhasePaused || afterB.Spec.DesiredState != v1alpha1.DesiredStatePaused {
+		t.Fatalf("box B was resurrected: phase=%q desired=%q", afterB.Status.Phase, afterB.Spec.DesiredState)
+	}
+
+	// Case C: Gateway created a new PodBox before Controller's next SyncFromKube tick.
+	if err := kc.UpsertPodBox(ctx, v1alpha1.PodBox{
+		APIVersion: "cubepod.io/v1alpha1",
+		Kind:       "PodBox",
+		Metadata:   v1alpha1.ObjectMeta{Name: "box-gw-new", Namespace: "cubepod-workloads"},
+		Spec: v1alpha1.PodBoxSpec{
+			TemplateRef:  "ubuntu:24.04",
+			DesiredState: v1alpha1.DesiredStateRunning,
+		},
+		Status: v1alpha1.PodBoxStatus{
+			Phase:   v1alpha1.PodBoxPhaseRunning,
+			PodName: "box-gw-new",
+			PodIP:   "10.1.39.10",
+		},
+	}); err != nil {
+		t.Fatalf("UpsertPodBox box-gw-new: %v", err)
+	}
+	if !r.SyncPodIP(ctx, controller.PodManifest{
+		Name:   "box-gw-new",
+		Labels: map[string]string{"app.kubernetes.io/name": "cubepod", "pod.cubeplex.ai/box": "box-gw-new"},
+		PodIP:  "10.1.39.232",
+	}) {
+		t.Fatal("expected SyncPodIP to hydrate Gateway-created PodBox and sync drifted IP")
+	}
+	afterC, err := kc.GetPodBox(ctx, "cubepod-workloads", "box-gw-new")
+	if err != nil {
+		t.Fatalf("GetPodBox box-gw-new: %v", err)
+	}
+	if afterC.Status.PodIP != "10.1.39.232" {
+		t.Fatalf("box-gw-new PodIP = %q; want 10.1.39.232", afterC.Status.PodIP)
+	}
+}
+
+func TestSyncPodIP_UpdateFailureLeavesMemoryUntouchedAndRetries(t *testing.T) {
+	ctx := context.Background()
+	memKube := controller.NewMemoryKubeClient()
+	fkc := &failingStatusKubeClient{MemoryKubeClient: memKube}
+	r := controller.NewReconciler(
+		controller.WithKubeClient(fkc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+
+	st, err := r.Reconcile(ctx, "box-retry-ip", v1alpha1.PodBoxSpec{
+		TemplateRef:  "ubuntu:24.04",
+		DesiredState: v1alpha1.DesiredStateRunning,
+	})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	origIP := st.PodIP
+
+	// Simulate Pod IP drift in Kubernetes, and inject a transient status update failure.
+	podKey := "cubepod-workloads/" + st.PodName
+	pod := memKube.Pods[podKey]
+	pod.PodIP = "10.1.39.240"
+	memKube.Pods[podKey] = pod
+	fkc.failStatusErr = fmt.Errorf("%w: transient conflict", controller.ErrCASConflict)
+
+	if r.SyncPodIP(ctx, pod) {
+		t.Fatal("expected SyncPodIP to return false on UpdatePodBoxStatus failure")
+	}
+	if memSt, _ := r.GetBox("box-retry-ip"); memSt.PodIP != origIP {
+		t.Fatalf("in-memory PodIP mutated on error: got %q, want %q", memSt.PodIP, origIP)
+	}
+
+	// Clear transient error and verify periodic fallback converges cleanly.
+	fkc.failStatusErr = nil
+	updated := r.ReconcileRunningPodIPs(ctx)
+	if len(updated) != 1 || updated[0] != "box-retry-ip" {
+		t.Fatalf("retry updated = %v; want [box-retry-ip]", updated)
+	}
+	if memSt, _ := r.GetBox("box-retry-ip"); memSt.PodIP != "10.1.39.240" {
+		t.Fatalf("in-memory PodIP after retry = %q; want 10.1.39.240", memSt.PodIP)
+	}
+	persisted, err := memKube.GetPodBox(ctx, "cubepod-workloads", "box-retry-ip")
+	if err != nil {
+		t.Fatalf("GetPodBox after retry: %v", err)
+	}
+	if persisted.Status.PodIP != "10.1.39.240" {
+		t.Fatalf("persisted PodIP after retry = %q; want 10.1.39.240", persisted.Status.PodIP)
+	}
+}

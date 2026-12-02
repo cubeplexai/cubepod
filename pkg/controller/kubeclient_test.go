@@ -1602,3 +1602,100 @@ func TestRESTKubeClient_DirectPodHealthSkippedForWarmStandby(t *testing.T) {
 		t.Fatalf("warm standby pod should wait for Kubelet Ready=True, not direct /health (hits=%d)", hits)
 	}
 }
+
+func TestRESTKubeClient_GetPodStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/namespaces/cubepod-workloads/pods/pod-ok":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"metadata": map[string]any{"name": "pod-ok"},
+				"status": map[string]any{
+					"phase": "Running",
+					"podIP": "10.1.39.184",
+				},
+			})
+		case "/api/v1/namespaces/cubepod-workloads/pods/pod-missing":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("apiserver error"))
+		}
+	}))
+	defer srv.Close()
+
+	client := controller.NewRESTKubeClient(srv.URL, "token", "cubepod-workloads", srv.Client())
+
+	ip, phase, err := client.GetPodStatus(context.Background(), "cubepod-workloads", "pod-ok")
+	if err != nil {
+		t.Fatalf("GetPodStatus(pod-ok): %v", err)
+	}
+	if ip != "10.1.39.184" || phase != "Running" {
+		t.Fatalf("GetPodStatus(pod-ok) = (%q, %q); want (10.1.39.184, Running)", ip, phase)
+	}
+
+	if _, _, err := client.GetPodStatus(context.Background(), "cubepod-workloads", "pod-missing"); !errors.Is(err, controller.ErrPodNotFound) {
+		t.Fatalf("GetPodStatus(pod-missing) err = %v; want ErrPodNotFound", err)
+	}
+
+	if _, _, err := client.GetPodStatus(context.Background(), "cubepod-workloads", "pod-err"); err == nil {
+		t.Fatal("expected error for 500 response")
+	}
+}
+
+func TestRESTKubeClient_UpdatePodBoxStatus(t *testing.T) {
+	var mainPutHits int
+	var statusPutHits int
+	var conflictOnce bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/apis/cubepod.io/v1alpha1/namespaces/cubepod-workloads/podboxes/box-status-only":
+			mainPutHits++
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/apis/cubepod.io/v1alpha1/namespaces/cubepod-workloads/podboxes/box-status-only/status":
+			statusPutHits++
+			if conflictOnce {
+				conflictOnce = false
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("resourceVersion conflict"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := controller.NewRESTKubeClient(srv.URL, "token", "cubepod-workloads", srv.Client())
+	box := v1alpha1.PodBox{
+		Metadata: v1alpha1.ObjectMeta{
+			Name:            "box-status-only",
+			Namespace:       "cubepod-workloads",
+			ResourceVersion: "42",
+		},
+		Status: v1alpha1.PodBoxStatus{
+			Phase:   v1alpha1.PodBoxPhaseRunning,
+			PodName: "box-status-only",
+			PodIP:   "10.1.39.184",
+		},
+	}
+
+	if err := client.UpdatePodBoxStatus(context.Background(), box); err != nil {
+		t.Fatalf("UpdatePodBoxStatus 200: %v", err)
+	}
+	if mainPutHits != 0 || statusPutHits != 1 {
+		t.Fatalf("hits main=%d status=%d; want main=0 status=1", mainPutHits, statusPutHits)
+	}
+
+	conflictOnce = true
+	if err := client.UpdatePodBoxStatus(context.Background(), box); !errors.Is(err, controller.ErrCASConflict) {
+		t.Fatalf("UpdatePodBoxStatus 409 err = %v; want ErrCASConflict", err)
+	}
+	if mainPutHits != 0 {
+		t.Fatalf("UpdatePodBoxStatus must never PUT main object on 409 (mainPutHits=%d)", mainPutHits)
+	}
+}

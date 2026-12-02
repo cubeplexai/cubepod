@@ -402,6 +402,30 @@ func (m *MemoryKubeClient) UpsertPodBox(_ context.Context, box v1alpha1.PodBox) 
 	return nil
 }
 
+// UpdatePodBoxStatus replaces only the Status subresource of an existing PodBox.
+// When both the stored PodBox and box specify a ResourceVersion, a mismatch returns ErrCASConflict.
+func (m *MemoryKubeClient) UpdatePodBoxStatus(_ context.Context, box v1alpha1.PodBox) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ns := box.Metadata.Namespace
+	if ns == "" {
+		ns = "default"
+	}
+	key := boxKey(ns, box.Metadata.Name)
+	existing, ok := m.Boxes[key]
+	if !ok {
+		return fmt.Errorf("podbox %s/%s not found", ns, box.Metadata.Name)
+	}
+	if box.Metadata.ResourceVersion != "" && existing.Metadata.ResourceVersion != "" &&
+		box.Metadata.ResourceVersion != existing.Metadata.ResourceVersion {
+		return fmt.Errorf("%w: podbox %s/%s resourceVersion mismatch (%s != %s)",
+			ErrCASConflict, ns, box.Metadata.Name, box.Metadata.ResourceVersion, existing.Metadata.ResourceVersion)
+	}
+	existing.Status = box.Status
+	m.Boxes[key] = existing
+	return nil
+}
+
 // GetPodBox retrieves a stored PodBox by namespace and name.
 func (m *MemoryKubeClient) GetPodBox(_ context.Context, namespace, name string) (*v1alpha1.PodBox, error) {
 	m.mu.RLock()
@@ -730,6 +754,29 @@ func (m *MemoryKubeClient) GetPodPhase(_ context.Context, namespace, name string
 		return phase, nil
 	}
 	return "Running", nil
+}
+
+// GetPodStatus returns the current PodIP and phase for a Pod in memory.
+func (m *MemoryKubeClient) GetPodStatus(_ context.Context, namespace, name string) (string, string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	key := podKey(namespace, name)
+	if m.GetPodPhaseErr != nil {
+		return "", "", m.GetPodPhaseErr
+	}
+	pod, ok := m.Pods[key]
+	if !ok {
+		return "", "", fmt.Errorf("pod %s/%s: %w", namespace, name, ErrPodNotFound)
+	}
+	phase := m.PodPhases[key]
+	if phase == "" {
+		phase = "Running"
+	}
+	ip := pod.PodIP
+	if ip == "" {
+		ip = m.IPs[key]
+	}
+	return ip, phase, nil
 }
 
 func copyKubeSecret(secret KubeSecret) KubeSecret {
@@ -2109,6 +2156,13 @@ func (c *RESTKubeClient) GetPodPhase(ctx context.Context, namespace, name string
 	ns := c.resolveNamespace(namespace)
 	_, phase, _, err := c.getPodStatus(ctx, ns, name)
 	return phase, err
+}
+
+// GetPodStatus returns the current status.podIP and status.phase of a Pod.
+func (c *RESTKubeClient) GetPodStatus(ctx context.Context, namespace, name string) (string, string, error) {
+	ns := c.resolveNamespace(namespace)
+	ip, phase, _, err := c.getPodStatus(ctx, ns, name)
+	return ip, phase, err
 }
 
 func isPodStatusReady(status *coreV1PodStatus) bool {
