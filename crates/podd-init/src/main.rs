@@ -608,9 +608,11 @@ fn mount_ext4_rw(device: &Path, target: &Path) -> Result<(), String> {
     }
 }
 
+// Disable overlayfs inode index (`index=off`) because Kata virtiofs lowerdir
+// does not support persistent file handles and fails with ESTALE on remount.
 fn overlay_mount_options(lower: &Path, upper: &Path, work: &Path) -> String {
     format!(
-        "lowerdir={},upperdir={},workdir={}",
+        "index=off,lowerdir={},upperdir={},workdir={}",
         lower.display(),
         upper.display(),
         work.display()
@@ -2145,7 +2147,7 @@ mod tests {
         );
         assert_eq!(
             opts,
-            "lowerdir=/,upperdir=/mnt/cubepod-upper/upper,workdir=/mnt/cubepod-upper/work"
+            "index=off,lowerdir=/,upperdir=/mnt/cubepod-upper/upper,workdir=/mnt/cubepod-upper/work"
         );
     }
 
