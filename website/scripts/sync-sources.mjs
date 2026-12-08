@@ -122,7 +122,7 @@ const CRD_FIELD_DESCRIPTIONS = {
   'spec.egress.enabled': 'Whether `cubepod-egress` sidecar and `nftables` interception are injected.',
   'spec.egress.image': 'Container image for `cubepod-egress`.',
   'spec.egress.exchangeUrl': 'Control-plane vault URL queried over per-pod mTLS to exchange `cpodref_` tokens.',
-  'spec.egress.localForwards': '*Added in vNEXT*: Declarative loopback HTTP-to-mTLS forwarders (`listen`, `targetPath`/`targetUrl`, `maxBodyBytes`, `forwardHeaders`) served by `cubepod-egress`.',
+  'spec.egress.localForwards': '*Added in v0.8.3*: Declarative loopback HTTP-to-mTLS forwarders (`listen`, `targetPath`/`targetUrl`, `maxBodyBytes`, `forwardHeaders`) served by `cubepod-egress`.',
   'spec.names': 'E2B-compatible template aliases and version tags (e.g., `ubuntu:24.04`, `python-data:v1`).',
   'spec.cpuCount': 'E2B integer vCPU count view synced with `resources`.',
   'spec.memoryMB': 'E2B memory size in MiB synced with `resources`.',

@@ -87,7 +87,7 @@ flowchart LR
 
 边车还在 **`:19090`** 暴露 `/metrics`（Prometheus）与 `/healthz` 探针端口。
 
-## 7. 声明式本地到 mTLS 转发器（`localForwards`） *(vNEXT 新增)*
+## 7. 声明式本地到 mTLS 转发器（`localForwards`） *(v0.8.3 新增)*
 
 `PodTemplate.spec.egress.localForwards`（`CUBEPOD_EGRESS_LOCAL_FORWARDS` / `--local-forwards`）允许 `cubepod-egress` 在沙箱 Pod 内部仅监听回环地址，并使用边车自身持有的单沙箱 mTLS 客户端证书与 Vault CA 将请求转发至控制面 HTTPS 接口，从而避免向业务容器暴露私钥。
 

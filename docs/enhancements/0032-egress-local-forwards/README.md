@@ -1,7 +1,7 @@
 # CEP-0032: Declarative Local-to-mTLS Forwarders on `cubepod-egress` (`localForwards`)
 
 - **Status**: `implemented`
-- **Target Version**: `vNEXT`
+- **Target Version**: `v0.8.3`
 - **Authors**: CubePod Maintainers
 - **Created**: 2026-12-07
 - **Tracking Issue**: [#187](https://github.com/cubeplexai/cubepod/issues/187)

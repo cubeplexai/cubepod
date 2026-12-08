@@ -87,7 +87,7 @@ To support horizontally scaled `cubepod-gateway` deployments (`gateway.replicaCo
 
 Prometheus metrics and liveness probes are exposed by `cubepod-egress` on **`:19090`** (`/metrics` and `/healthz`).
 
-## 7. Declarative Local-to-mTLS Forwarders (`localForwards`) *(Added in vNEXT)*
+## 7. Declarative Local-to-mTLS Forwarders (`localForwards`) *(Added in v0.8.3)*
 
 `PodTemplate.spec.egress.localForwards` (`CUBEPOD_EGRESS_LOCAL_FORWARDS` / `--local-forwards`) lets `cubepod-egress` expose loopback-only HTTP listeners inside the sandbox pod and forward requests upstream using the sidecar's per-sandbox mTLS client certificate and Vault CA without exposing private keys to the workload container.
 
