@@ -65,11 +65,33 @@ type ResourceRequirements struct {
 	MemoryLimit   string `json:"memoryLimit,omitempty"`
 }
 
+// LocalForwardSpec declares a loopback-to-mTLS HTTP forwarder served by cubepod-egress.
+type LocalForwardSpec struct {
+	// Listen is the loopback address and port inside the sandbox pod (e.g., "127.0.0.1:8319").
+	Listen string `json:"listen"`
+
+	// TargetPath is resolved against the scheme and host:port of EgressConfig.ExchangeURL
+	// (e.g., "/api/v1/internal/context/dispatch"). Mutually exclusive with TargetURL.
+	TargetPath string `json:"targetPath,omitempty"`
+
+	// TargetURL is an explicit HTTPS URL authenticated with the egress mTLS identity and CA.
+	// Mutually exclusive with TargetPath.
+	TargetURL string `json:"targetUrl,omitempty"`
+
+	// MaxBodyBytes caps the incoming request body size (default: 4 MiB).
+	MaxBodyBytes int64 `json:"maxBodyBytes,omitempty"`
+
+	// ForwardHeaders is an optional allowlist of incoming HTTP header names forwarded upstream.
+	// Content-Type is always forwarded when present.
+	ForwardHeaders []string `json:"forwardHeaders,omitempty"`
+}
+
 // EgressConfig configures the zero-trust egress sidecar and mTLS secret exchange.
 type EgressConfig struct {
-	Enabled     bool   `json:"enabled"`
-	Image       string `json:"image,omitempty"`
-	ExchangeURL string `json:"exchangeUrl,omitempty"`
+	Enabled       bool               `json:"enabled"`
+	Image         string             `json:"image,omitempty"`
+	ExchangeURL   string             `json:"exchangeUrl,omitempty"`
+	LocalForwards []LocalForwardSpec `json:"localForwards,omitempty"`
 }
 
 // PodTemplateSpec defines the reusable blueprint for PodBox instances and PodWarmPools.

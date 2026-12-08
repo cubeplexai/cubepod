@@ -87,6 +87,15 @@ flowchart LR
 
 边车还在 **`:19090`** 暴露 `/metrics`（Prometheus）与 `/healthz` 探针端口。
 
+## 7. 声明式本地到 mTLS 转发器（`localForwards`） *(vNEXT 新增)*
+
+`PodTemplate.spec.egress.localForwards`（`CUBEPOD_EGRESS_LOCAL_FORWARDS` / `--local-forwards`）允许 `cubepod-egress` 在沙箱 Pod 内部仅监听回环地址，并使用边车自身持有的单沙箱 mTLS 客户端证书与 Vault CA 将请求转发至控制面 HTTPS 接口，从而避免向业务容器暴露私钥。
+
+- **`listen`**：回环地址与端口（如 `127.0.0.1:8319`），拒绝非回环绑定。
+- **`targetPath` / `targetUrl`**：二选一的 HTTPS 目标地址（`targetPath` 会基于 `spec.egress.exchangeUrl` 的协议与主机端口解析）。
+- **`maxBodyBytes`**：可选请求体大小上限（默认 `4 MiB`，超限返回 `413`）。
+- **`forwardHeaders`**：可选允许透传的请求头名称白名单（`Content-Type` 始终透传）。
+
 ## 下一步
 
 - 在 **[CRD 参考](/zh/reference/crds/)** 中查看 `networkPolicy` 与 `secretBindings` 完整字段。
