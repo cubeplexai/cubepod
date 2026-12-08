@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,33 +85,91 @@ func defaultUpstreamDNS() string {
 	return "8.8.8.8:53"
 }
 
+// listenDNSPacketConns opens UDP sockets for addr. When addr uses a wildcard
+// host ("", "0.0.0.0", "::"), it binds explicit loopback addresses instead:
+// nftables `output` redirect rewrites the destination IP to 127.0.0.1 / ::1,
+// and replying from a wildcard UDP socket lets the kernel pick the pod's eth0
+// IP as the source address, which breaks conntrack reverse-NAT so connected UDP
+// clients (glibc getaddrinfo/gethostbyname) drop every reply and time out.
+func listenDNSPacketConns(addr string) ([]net.PacketConn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("dns udp listen %q: %w", addr, err)
+	}
+	switch host {
+	case "":
+		pc4, err4 := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", port))
+		if err4 == nil && port == "0" {
+			if ua, ok := pc4.LocalAddr().(*net.UDPAddr); ok {
+				port = strconv.Itoa(ua.Port)
+			}
+		}
+		pc6, err6 := net.ListenPacket("udp6", net.JoinHostPort("::1", port))
+		var conns []net.PacketConn
+		if err4 == nil {
+			conns = append(conns, pc4)
+		}
+		if err6 == nil {
+			conns = append(conns, pc6)
+		}
+		if len(conns) == 0 {
+			return nil, fmt.Errorf("dns udp listen %q: ipv4=%v; ipv6=%v", addr, err4, err6)
+		}
+		return conns, nil
+	case "0.0.0.0":
+		pc4, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", port))
+		if err != nil {
+			return nil, fmt.Errorf("dns udp listen %q: %w", addr, err)
+		}
+		return []net.PacketConn{pc4}, nil
+	case "::":
+		pc6, err := net.ListenPacket("udp6", net.JoinHostPort("::1", port))
+		if err != nil {
+			return nil, fmt.Errorf("dns udp listen %q: %w", addr, err)
+		}
+		return []net.PacketConn{pc6}, nil
+	default:
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("dns udp listen %q: %w", addr, err)
+		}
+		return []net.PacketConn{pc}, nil
+	}
+}
+
 // ListenAndServe starts both UDP and TCP DNS listeners on addr and blocks until an error occurs.
 func (s *DNSServer) ListenAndServe(addr string) error {
-	pc, err := net.ListenPacket("udp", addr)
+	pcs, err := listenDNSPacketConns(addr)
 	if err != nil {
-		return fmt.Errorf("dns udp listen %q: %w", addr, err)
+		return err
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		_ = pc.Close()
+		for _, pc := range pcs {
+			_ = pc.Close()
+		}
 		return fmt.Errorf("dns tcp listen %q: %w", addr, err)
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, len(pcs)+1)
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(len(pcs) + 1)
 
-	go func() {
-		defer wg.Done()
-		errCh <- s.ServePacketConn(pc)
-	}()
+	for _, pc := range pcs {
+		go func(c net.PacketConn) {
+			defer wg.Done()
+			errCh <- s.ServePacketConn(c)
+		}(pc)
+	}
 	go func() {
 		defer wg.Done()
 		errCh <- s.ServeTCPListener(ln)
 	}()
 
 	err = <-errCh
-	_ = pc.Close()
+	for _, pc := range pcs {
+		_ = pc.Close()
+	}
 	_ = ln.Close()
 	wg.Wait()
 	return err
