@@ -43,7 +43,16 @@ const (
 	PVCLabelManagedByVolumes = "cubepod-volumes"
 	// ReasonWorkspaceVolumeLeaseLost is set on a PodBox that fails controller fencing before Pod startup.
 	ReasonWorkspaceVolumeLeaseLost = "WorkspaceVolumeLeaseLost"
+	// DefaultProvisioningTimeout bounds how long a PodBox may remain in Provisioning before failing.
+	DefaultProvisioningTimeout = 10 * time.Minute
 )
+
+func provisioningTimeoutExceeded(status *v1alpha1.PodBoxStatus, now time.Time) bool {
+	if status == nil || status.LastActivityAt == nil {
+		return false
+	}
+	return !now.Before(status.LastActivityAt.Add(DefaultProvisioningTimeout))
+}
 
 // ReconcilerOption configures a Reconciler instance.
 type ReconcilerOption func(*Reconciler)
@@ -3838,7 +3847,8 @@ func (r *Reconciler) ReconcileProvisioning(ctx context.Context, now time.Time) [
 	hasCandidates := false
 	for name, status := range r.boxes {
 		spec := r.specs[name]
-		if status != nil && status.Phase == v1alpha1.PodBoxPhaseProvisioning && spec.DesiredState == v1alpha1.DesiredStateRunning {
+		if status != nil && status.Phase == v1alpha1.PodBoxPhaseProvisioning &&
+			(spec.DesiredState == v1alpha1.DesiredStateRunning || provisioningTimeoutExceeded(status, now)) {
 			hasCandidates = true
 			break
 		}
@@ -3875,12 +3885,20 @@ func (r *Reconciler) ReconcileProvisioning(ctx context.Context, now time.Time) [
 	}
 	var missingPodCandidates []missingPodCandidate
 	var readyPodCandidates []readyPodCandidate
+	var timedOutCandidates []string
 	var promoted []string
 
 	r.mu.RLock()
 	for name, status := range r.boxes {
 		spec := r.specs[name]
-		if status == nil || status.Phase != v1alpha1.PodBoxPhaseProvisioning || spec.DesiredState != v1alpha1.DesiredStateRunning {
+		if status == nil || status.Phase != v1alpha1.PodBoxPhaseProvisioning {
+			continue
+		}
+		if provisioningTimeoutExceeded(status, now) {
+			timedOutCandidates = append(timedOutCandidates, name)
+			continue
+		}
+		if spec.DesiredState != v1alpha1.DesiredStateRunning {
 			continue
 		}
 		if status.LastActivityAt != nil && status.LastActivityAt.After(listStartedAt) {
@@ -3977,6 +3995,77 @@ func (r *Reconciler) ReconcileProvisioning(ctx context.Context, now time.Time) [
 		if st != nil && st.Phase == v1alpha1.PodBoxPhaseRunning {
 			promoted = append(promoted, cand.name)
 		}
+	}
+
+	for _, name := range timedOutCandidates {
+		unlockBox, locked := r.tryAcquireBoxLock(name)
+		if !locked {
+			continue
+		}
+		r.mu.RLock()
+		statusPtr, ok := r.boxes[name]
+		if !ok || statusPtr == nil || statusPtr.Phase != v1alpha1.PodBoxPhaseProvisioning || !provisioningTimeoutExceeded(statusPtr, now) {
+			r.mu.RUnlock()
+			unlockBox()
+			continue
+		}
+		spec := r.specs[name]
+		spec.Lifecycle.LeaseExpiresAt = nil
+		podName := statusPtr.PodName
+		statusWithFailed := *statusPtr
+		statusWithFailed.Phase = v1alpha1.PodBoxPhaseFailed
+		statusWithFailed.PodName = ""
+		statusWithFailed.PodIP = ""
+		statusWithFailed.Reason = "ProvisioningTimeout"
+		statusWithFailed.Message = "Sandbox remained in provisioning past timeout"
+		anns := r.podBoxAnnotationsLocked(name, "")
+		if anns != nil {
+			delete(anns, VolumeNFSLeaseAnnotation)
+		}
+		rv := r.boxResourceVersions[name]
+		r.mu.RUnlock()
+
+		if err := kc.UpsertPodBox(ctx, v1alpha1.PodBox{
+			APIVersion: "cubepod.io/v1alpha1",
+			Kind:       "PodBox",
+			Metadata: v1alpha1.ObjectMeta{
+				Name:            name,
+				Namespace:       ns,
+				ResourceVersion: rv,
+				Annotations:     anns,
+			},
+			Spec:   spec,
+			Status: statusWithFailed,
+		}); err != nil {
+			slog.Warn("failed to persist failed state for timed-out provisioning sandbox", "name", name, "err", err)
+			unlockBox()
+			continue
+		}
+
+		r.revokeVolumeNFSLease(ctx, name, "")
+		if podName != "" {
+			_ = kc.DeletePod(ctx, ns, podName)
+		}
+		_ = runParallel(
+			func() error {
+				if blockMount := spec.WorkspaceBlockMount(); blockMount != nil {
+					releaseWorkspaceBlockLeaseWithClient(ctx, kc, ns, name, blockMount.PVCName)
+				}
+				return nil
+			},
+			func() error {
+				deleteEgressSecretsWithClient(ctx, kc, ns, name)
+				return nil
+			},
+		)
+
+		r.mu.Lock()
+		r.boxes[name] = &statusWithFailed
+		r.specs[name] = spec
+		r.mu.Unlock()
+
+		r.recordPhaseTransition(ctx, name, v1alpha1.PodBoxPhaseProvisioning, statusWithFailed)
+		unlockBox()
 	}
 
 	slices.Sort(promoted)

@@ -3490,6 +3490,66 @@ func TestReconcileProvisioning_PromotesReadyPodAndSkipsNotReady(t *testing.T) {
 	}
 }
 
+func TestReconcileProvisioning_TimesOutStuckProvisioning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	kc := controller.NewMemoryKubeClient()
+	r := controller.NewReconciler(controller.WithKubeClient(kc), controller.WithNamespace("default"))
+
+	startedAt := time.Date(2026, 12, 7, 7, 48, 12, 0, time.UTC)
+	if err := kc.UpsertPodBox(ctx, v1alpha1.PodBox{
+		APIVersion: "cubepod.io/v1alpha1",
+		Kind:       "PodBox",
+		Metadata:   v1alpha1.ObjectMeta{Name: "box-stuck", Namespace: "default"},
+		Spec: v1alpha1.PodBoxSpec{
+			TemplateRef:  "ubuntu:24.04",
+			DesiredState: v1alpha1.DesiredStateRunning,
+		},
+		Status: v1alpha1.PodBoxStatus{
+			Phase:          v1alpha1.PodBoxPhaseProvisioning,
+			PodName:        "box-stuck",
+			LastActivityAt: &startedAt,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertPodBox box-stuck: %v", err)
+	}
+	kc.Pods["default/box-stuck"] = controller.PodManifest{
+		Name:      "box-stuck",
+		Namespace: "default",
+		NotReady:  true,
+	}
+
+	if _, err := r.SyncFromKube(ctx); err != nil {
+		t.Fatalf("SyncFromKube: %v", err)
+	}
+
+	// Before timeout, box-stuck stays Provisioning.
+	r.ReconcileProvisioning(ctx, startedAt.Add(controller.DefaultProvisioningTimeout-time.Second))
+	before, err := kc.GetPodBox(ctx, "default", "box-stuck")
+	if err != nil {
+		t.Fatalf("GetPodBox before timeout: %v", err)
+	}
+	if before.Status.Phase != v1alpha1.PodBoxPhaseProvisioning {
+		t.Fatalf("before timeout Phase = %q; want Provisioning", before.Status.Phase)
+	}
+
+	// Once timeout elapses, box-stuck transitions to Failed and its Pod is deleted.
+	r.ReconcileProvisioning(ctx, startedAt.Add(controller.DefaultProvisioningTimeout))
+	after, err := kc.GetPodBox(ctx, "default", "box-stuck")
+	if err != nil {
+		t.Fatalf("GetPodBox after timeout: %v", err)
+	}
+	if after.Status.Phase != v1alpha1.PodBoxPhaseFailed {
+		t.Fatalf("after timeout Phase = %q; want Failed", after.Status.Phase)
+	}
+	if after.Status.Reason != "ProvisioningTimeout" {
+		t.Fatalf("after timeout Reason = %q; want ProvisioningTimeout", after.Status.Reason)
+	}
+	if _, podExists := kc.Pods["default/box-stuck"]; podExists {
+		t.Fatalf("expected backing pod box-stuck to be deleted after ProvisioningTimeout")
+	}
+}
+
 type conflictNoIPKubeClient struct {
 	*controller.MemoryKubeClient
 }
