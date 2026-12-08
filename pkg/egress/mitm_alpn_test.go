@@ -482,3 +482,85 @@ func TestMITMH2StreamingResponseFlushesIncrementally(t *testing.T) {
 		})
 	}
 }
+
+func TestMITMHTTP1_WebSocketUpgrade(t *testing.T) {
+	// Origin advertises both h2 and http/1.1 (like CDNs such as speech.platform.bing.com).
+	// MITM must force HTTP/1.1 upstream for Upgrade requests, preserve Connection/Upgrade
+	// headers, swap cpodref_ placeholders, and splice the 101 stream bidirectionally.
+	var gotAuth atomic.Value
+	fx := newALPNFixture(t, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+			!strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") {
+			http.NotFound(w, r)
+			return
+		}
+		gotAuth.Store(r.Header.Get("Authorization"))
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: test-accept\r\n\r\n")
+		_ = rw.Flush()
+		line, err := rw.ReadString('\n')
+		if err != nil {
+			return
+		}
+		_, _ = rw.WriteString("echo:" + line)
+		_ = rw.Flush()
+	}))
+
+	rawConn, err := tls.Dial("tcp", fx.listener.Addr().String(), &tls.Config{
+		ServerName: alpnHost,
+		RootCAs:    fx.mitmCA.CertPool(),
+		NextProtos: []string{"http/1.1"},
+		MinVersion: tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatalf("tls dial MITM listener: %v", err)
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	reqText := fmt.Sprintf(
+		"GET /ws HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer %s\r\n\r\n",
+		alpnHost, fx.cpodref,
+	)
+	if _, err := rawConn.Write([]byte(reqText)); err != nil {
+		t.Fatalf("write upgrade request: %v", err)
+	}
+
+	br := bufio.NewReader(rawConn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read upgrade response: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("expected 101 Switching Protocols, got %d", resp.StatusCode)
+	}
+	if !strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") {
+		t.Fatalf("expected Upgrade: websocket, got %q", resp.Header.Get("Upgrade"))
+	}
+	if resp.Header.Get("Sec-WebSocket-Accept") != "test-accept" {
+		t.Fatalf("expected Sec-WebSocket-Accept: test-accept, got %q", resp.Header.Get("Sec-WebSocket-Accept"))
+	}
+	if got, _ := gotAuth.Load().(string); got != "Bearer "+alpnCpodSecret {
+		t.Fatalf("expected secret swap on WS handshake, got %q", got)
+	}
+
+	if _, err := rawConn.Write([]byte("hello-ws\n")); err != nil {
+		t.Fatalf("write ws payload: %v", err)
+	}
+	echoed, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read echoed ws payload: %v", err)
+	}
+	if echoed != "echo:hello-ws\n" {
+		t.Fatalf("unexpected echoed payload %q", echoed)
+	}
+}

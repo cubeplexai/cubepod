@@ -772,6 +772,28 @@ var hopByHopHeaders = []string{
 	"Upgrade",
 }
 
+// headerHasToken reports whether header key contains a comma-separated token
+// matching token case-insensitively (RFC 9110 §7.6.1).
+func headerHasToken(h http.Header, key, token string) bool {
+	for _, v := range h.Values(key) {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// upgradeType returns the requested protocol from an HTTP/1.1 Upgrade request
+// (e.g. "websocket"), or "" if the request is not an upgrade.
+func upgradeType(h http.Header) string {
+	if !headerHasToken(h, "Connection", "upgrade") {
+		return ""
+	}
+	return strings.TrimSpace(h.Get("Upgrade"))
+}
+
 // stripHopByHopHeaders removes hop-by-hop headers (and any header named by the
 // Connection header) in place. TE is retained only when its value is "trailers".
 func stripHopByHopHeaders(h http.Header) {
@@ -848,6 +870,24 @@ func (p *EgressProxy) newMITMUpstreamTransport(sniHost, port string) *http.Trans
 	}
 }
 
+// newMITMUpstreamHTTP1Transport builds an HTTP/1.1-only transport for protocol
+// upgrades (such as WebSocket) because HTTP/2 does not support HTTP/1.1 Upgrade.
+func (p *EgressProxy) newMITMUpstreamHTTP1Transport(sniHost, port string) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig: &tls.Config{
+			ServerName: sniHost,
+			RootCAs:    p.upstreamRootCAs,
+			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"http/1.1"},
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return p.dialUpstream(ctx, sniHost, port)
+		},
+		ForceAttemptHTTP2: false,
+		TLSNextProto:      make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
+	}
+}
+
 func (p *EgressProxy) serveMITMTLS(clientConn net.Conn, sniHost, port string) {
 	leafCert, err := p.getMITMCert(sniHost)
 	if err != nil {
@@ -889,6 +929,7 @@ func (p *EgressProxy) serveMITMHTTP1(tlsConn *tls.Conn, upstreamTransport *http.
 			return
 		}
 
+		reqUpgrade := upgradeType(req.Header)
 		outReq, rej := p.prepareMITMRequest(req, sniHost, port)
 		if rej != nil {
 			_ = req.Body.Close()
@@ -896,10 +937,26 @@ func (p *EgressProxy) serveMITMHTTP1(tlsConn *tls.Conn, upstreamTransport *http.
 			return
 		}
 
-		resp, err := upstreamTransport.RoundTrip(outReq)
+		rt := upstreamTransport
+		if reqUpgrade != "" {
+			// Preserve HTTP/1.1 Upgrade headers (e.g. WebSocket) and force an
+			// HTTP/1.1 upstream leg so net/http can return a 101 ReadWriteCloser.
+			outReq.Header.Set("Connection", "Upgrade")
+			outReq.Header.Set("Upgrade", reqUpgrade)
+			h1Transport := p.newMITMUpstreamHTTP1Transport(sniHost, port)
+			defer h1Transport.CloseIdleConnections()
+			rt = h1Transport
+		}
+
+		resp, err := rt.RoundTrip(outReq)
 		_ = req.Body.Close()
 		if err != nil {
 			_ = writeMITMErrorResponse(tlsConn, http.StatusBadGateway, fmt.Sprintf("502 Bad Gateway: %v\n", err))
+			return
+		}
+
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			p.spliceMITMUpgrade(tlsConn, br, resp)
 			return
 		}
 
@@ -911,6 +968,49 @@ func (p *EgressProxy) serveMITMHTTP1(tlsConn *tls.Conn, upstreamTransport *http.
 			return
 		}
 	}
+}
+
+func (p *EgressProxy) spliceMITMUpgrade(tlsConn *tls.Conn, br *bufio.Reader, resp *http.Response) {
+	backConn, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		_ = resp.Body.Close()
+		_ = writeMITMErrorResponse(tlsConn, http.StatusBadGateway, "502 Bad Gateway: upstream upgrade body is not writable\n")
+		return
+	}
+	defer backConn.Close()
+
+	var hdrBuf bytes.Buffer
+	statusText := http.StatusText(resp.StatusCode)
+	if statusText == "" {
+		statusText = "Switching Protocols"
+	}
+	fmt.Fprintf(&hdrBuf, "HTTP/1.1 %03d %s\r\n", resp.StatusCode, statusText)
+	_ = resp.Header.Write(&hdrBuf)
+	hdrBuf.WriteString("\r\n")
+	if _, err := tlsConn.Write(hdrBuf.Bytes()); err != nil {
+		return
+	}
+
+	var clientReader io.Reader = tlsConn
+	if br.Buffered() > 0 {
+		clientReader = io.MultiReader(io.LimitReader(br, int64(br.Buffered())), tlsConn)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer backConn.Close()
+		defer tlsConn.Close()
+		_, _ = io.Copy(backConn, clientReader)
+	}()
+	go func() {
+		defer wg.Done()
+		defer tlsConn.Close()
+		defer backConn.Close()
+		_, _ = io.Copy(tlsConn, backConn)
+	}()
+	wg.Wait()
 }
 
 // serveMITMH2 serves an already-handshaken client TLS connection that negotiated
