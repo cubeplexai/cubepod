@@ -54,6 +54,21 @@ func TestValidateLocalForwards(t *testing.T) {
 			exchangeURL: "https://a.local/ex",
 		},
 		{
+			name:        "ephemeral port 0 rejected",
+			specs:       []v1alpha1.LocalForwardSpec{{Listen: "127.0.0.1:0", TargetURL: "https://a.local/x"}},
+			exchangeURL: "https://a.local/ex",
+		},
+		{
+			name:        "out-of-range port rejected",
+			specs:       []v1alpha1.LocalForwardSpec{{Listen: "127.0.0.1:99999", TargetURL: "https://a.local/x"}},
+			exchangeURL: "https://a.local/ex",
+		},
+		{
+			name:        "protocol-relative targetPath host override rejected",
+			specs:       []v1alpha1.LocalForwardSpec{{Listen: "127.0.0.1:8319", TargetPath: "//evil.com/x"}},
+			exchangeURL: "https://a.local/ex",
+		},
+		{
 			name:        "targetPath without exchangeUrl",
 			specs:       []v1alpha1.LocalForwardSpec{{Listen: "127.0.0.1:8319", TargetPath: "/x"}},
 			exchangeURL: "",

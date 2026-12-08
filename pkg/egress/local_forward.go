@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/cubeplexai/cubepod/api/v1alpha1"
@@ -99,9 +100,13 @@ func ValidateLocalForwards(specs []v1alpha1.LocalForwardSpec, exchangeURL string
 }
 
 func validateLoopbackListen(listen string) error {
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil || port == "" {
+	host, portStr, err := net.SplitHostPort(listen)
+	if err != nil || portStr == "" {
 		return fmt.Errorf("listen %q must be host:port", listen)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("listen port %q must be between 1 and 65535", portStr)
 	}
 	if strings.EqualFold(host, "localhost") {
 		return nil
@@ -120,15 +125,15 @@ func resolveForwardTarget(spec v1alpha1.LocalForwardSpec, exchangeOrigin *url.UR
 		return "", errors.New("exactly one of targetPath or targetUrl must be set")
 	}
 	if targetPath != "" {
-		if !strings.HasPrefix(targetPath, "/") {
-			return "", fmt.Errorf("targetPath %q must start with '/'", targetPath)
+		if !strings.HasPrefix(targetPath, "/") || strings.HasPrefix(targetPath, "//") {
+			return "", fmt.Errorf("targetPath %q must be a relative path starting with a single '/'", targetPath)
 		}
 		if exchangeOrigin == nil {
 			return "", errors.New("targetPath requires exchangeUrl to be configured")
 		}
 		ref, err := url.Parse(targetPath)
-		if err != nil {
-			return "", fmt.Errorf("invalid targetPath %q: %w", targetPath, err)
+		if err != nil || ref.Scheme != "" || ref.Host != "" || ref.User != nil {
+			return "", fmt.Errorf("invalid targetPath %q", targetPath)
 		}
 		base := &url.URL{Scheme: exchangeOrigin.Scheme, Host: exchangeOrigin.Host}
 		return base.ResolveReference(ref).String(), nil
