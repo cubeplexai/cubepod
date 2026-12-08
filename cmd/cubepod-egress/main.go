@@ -344,6 +344,9 @@ func main() {
 				Addr:              fwd.Listen,
 				Handler:           egress.NewLocalForwardHandler(fwd, mtlsClient),
 				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       30 * time.Second,
+				WriteTimeout:      130 * time.Second,
+				IdleTimeout:       60 * time.Second,
 			}
 			servers = append(servers, fwdSrv)
 			listenAddr := fwd.Listen
