@@ -4845,3 +4845,21 @@ fn test_podd_metrics_json_and_prometheus_endpoints() {
     assert_eq!(status, 200);
     assert!(String::from_utf8_lossy(&body_accept).contains("cubepod_podd_active_processes "));
 }
+
+#[test]
+fn test_create_dir_all_with_owner_creates_nested_dirs() {
+    let base = std::env::temp_dir().join(format!(
+        "podd_mkdir_owner_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let nested = base.join("a/b/c");
+    crate::files::create_dir_all_with_owner(&nested, 1000, 1000).unwrap();
+    assert!(nested.is_dir());
+    // Idempotent when directory already exists
+    crate::files::create_dir_all_with_owner(&nested, 1000, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+}
