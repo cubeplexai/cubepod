@@ -82,10 +82,12 @@ pub fn handle_file_put(
         }
     };
 
+    let (uid, gid) = resolve_file_ownership(query_params);
+
     let path = Path::new(raw_path);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
+            if let Err(e) = create_dir_all_with_owner(parent, uid, gid) {
                 let resp = format!(
                     r#"{{"error":"failed_to_create_parent_dir","details":"{}"}}"#,
                     escape_json(&e.to_string())
@@ -113,7 +115,6 @@ pub fn handle_file_put(
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode_val));
     }
 
-    let (uid, gid) = resolve_file_ownership(query_params);
     chown_if_root(path, uid, gid);
 
     let resp = format!(
@@ -453,7 +454,7 @@ pub fn handle_file_post(
             let path = Path::new(&target_path);
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
+                    if let Err(e) = create_dir_all_with_owner(parent, uid, gid) {
                         let resp = format!(
                             r#"{{"error":"failed_to_create_parent_dir","details":"{}"}}"#,
                             escape_json(&e.to_string())
@@ -559,7 +560,7 @@ pub fn handle_file_post(
         let path = Path::new(&raw_path);
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
+                if let Err(e) = create_dir_all_with_owner(parent, uid, gid) {
                     let resp = format!(
                         r#"{{"error":"failed_to_create_parent_dir","details":"{}"}}"#,
                         escape_json(&e.to_string())
@@ -882,6 +883,28 @@ pub fn chown_if_root(path: &Path, uid: u32, gid: u32) {
     }
 }
 
+/// Create `dir` and any missing parent directories, chowning only the newly
+/// created directories to `(uid, gid)` when running as root.
+pub fn create_dir_all_with_owner(dir: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() || dir.is_dir() {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    while !cur.as_os_str().is_empty() && !cur.exists() {
+        missing.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    for d in missing.into_iter().rev() {
+        chown_if_root(&d, uid, gid);
+    }
+    Ok(())
+}
+
 pub fn apply_permissions_and_ownership(path: &Path, mode: u32, uid: u32, gid: u32) {
     if mode != 0 {
         let perms = std::fs::Permissions::from_mode(mode & 0o777);
@@ -1063,7 +1086,7 @@ pub fn handle_archive_sync(
         let target = dest_path.join(rel_path);
 
         if entry.typeflag == b'5' || rel_path.ends_with('/') {
-            if let Err(e) = std::fs::create_dir_all(&target) {
+            if let Err(e) = create_dir_all_with_owner(&target, uid, gid) {
                 let resp = format!(
                     r#"{{"error":"failed_to_create_dir","details":"{}"}}"#,
                     escape_json(&e.to_string())
@@ -1074,7 +1097,7 @@ pub fn handle_archive_sync(
             apply_permissions_and_ownership(&target, entry.mode, uid, gid);
         } else if entry.typeflag == b'2' {
             if let Some(parent) = target.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                let _ = create_dir_all_with_owner(parent, uid, gid);
             }
             let _ = std::fs::remove_file(&target);
             if let Ok(c_link) = std::ffi::CString::new(entry.linkname.as_bytes()) {
@@ -1087,7 +1110,7 @@ pub fn handle_archive_sync(
             extracted_count += 1;
         } else {
             if let Some(parent) = target.parent() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
+                if let Err(e) = create_dir_all_with_owner(parent, uid, gid) {
                     let resp = format!(
                         r#"{{"error":"failed_to_create_parent_dir","details":"{}"}}"#,
                         escape_json(&e.to_string())
