@@ -4653,3 +4653,34 @@ func TestSyncPodIP_UpdateFailureLeavesMemoryUntouchedAndRetries(t *testing.T) {
 		t.Fatalf("persisted PodIP after retry = %q; want 10.1.39.240", persisted.Status.PodIP)
 	}
 }
+
+func TestBuildSandboxPodInjectsEgressLocalForwards(t *testing.T) {
+	tpl := v1alpha1.PodTemplateSpec{
+		RuntimeClassName: "kata-qemu",
+		Image:            "ubuntu:24.04",
+		Storage: v1alpha1.StorageSpec{
+			StorageClassName: "lvm",
+			RootfsSize:       "10Gi",
+			WorkspaceSize:    "10Gi",
+		},
+		Egress: v1alpha1.EgressConfig{
+			Enabled:     true,
+			ExchangeURL: "https://backend.svc:8443/api/v1/internal/egress/exchange",
+			LocalForwards: []v1alpha1.LocalForwardSpec{
+				{
+					Listen:         "127.0.0.1:8319",
+					TargetPath:     "/api/v1/internal/context/dispatch",
+					ForwardHeaders: []string{"x-codemode-command-id", "x-codemode-nonce"},
+				},
+			},
+		},
+	}
+	pod := controller.BuildPodManifest("sbx-fwd", tpl, v1alpha1.PodBoxSpec{}, v1alpha1.PodBoxStatus{}, controller.PodBuildOptions{})
+	if len(pod.Containers) < 2 || pod.Containers[1].Name != "egress" {
+		t.Fatalf("expected egress sidecar container, got %+v", pod.Containers)
+	}
+	raw, ok := envValue(pod.Containers[1].Env, "CUBEPOD_EGRESS_LOCAL_FORWARDS")
+	if !ok || !strings.Contains(raw, `"listen":"127.0.0.1:8319"`) || !strings.Contains(raw, `"targetPath":"/api/v1/internal/context/dispatch"`) {
+		t.Fatalf("unexpected CUBEPOD_EGRESS_LOCAL_FORWARDS: %q (ok=%v)", raw, ok)
+	}
+}

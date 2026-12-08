@@ -64,6 +64,27 @@ spec:
                       type: string
                     exchangeUrl:
                       type: string
+                    localForwards:
+                      type: array
+                      items:
+                        type: object
+                        required:
+                          - listen
+                        properties:
+                          listen:
+                            type: string
+                          targetPath:
+                            type: string
+                          targetUrl:
+                            type: string
+                          maxBodyBytes:
+                            type: integer
+                            format: int64
+                            minimum: 1
+                          forwardHeaders:
+                            type: array
+                            items:
+                              type: string
                 names:
                   type: array
                   items:

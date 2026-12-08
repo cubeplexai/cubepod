@@ -87,6 +87,15 @@ To support horizontally scaled `cubepod-gateway` deployments (`gateway.replicaCo
 
 Prometheus metrics and liveness probes are exposed by `cubepod-egress` on **`:19090`** (`/metrics` and `/healthz`).
 
+## 7. Declarative Local-to-mTLS Forwarders (`localForwards`) *(Added in vNEXT)*
+
+`PodTemplate.spec.egress.localForwards` (`CUBEPOD_EGRESS_LOCAL_FORWARDS` / `--local-forwards`) lets `cubepod-egress` expose loopback-only HTTP listeners inside the sandbox pod and forward requests upstream using the sidecar's per-sandbox mTLS client certificate and Vault CA without exposing private keys to the workload container.
+
+- **`listen`**: Loopback `host:port` (e.g., `127.0.0.1:8319`); non-loopback binds are rejected.
+- **`targetPath` / `targetUrl`**: Mutually exclusive HTTPS destination (`targetPath` resolves against `spec.egress.exchangeUrl`'s scheme and host).
+- **`maxBodyBytes`**: Optional request body size cap (defaults to `4 MiB`; oversized requests return `413`).
+- **`forwardHeaders`**: Optional allowlist of incoming header names forwarded upstream (`Content-Type` is always forwarded when present).
+
 ## Next Steps
 
 - Review `networkPolicy` and `secretBindings` schemas in **[CRD Reference](/reference/crds/)**.

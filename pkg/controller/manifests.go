@@ -804,6 +804,14 @@ func BuildPodManifest(boxName string, tpl v1alpha1.PodTemplateSpec, spec v1alpha
 			{Name: "CUBEPOD_MITM_CA_KEY", Value: "/etc/cubepod/certs/mitm-ca.key"},
 			{Name: "CUBEPOD_ENABLE_MITM", Value: "true"},
 		}
+		if len(tpl.Egress.LocalForwards) > 0 {
+			if rawForwards, err := json.Marshal(tpl.Egress.LocalForwards); err == nil {
+				egressEnv = append(egressEnv, EnvVar{
+					Name:  "CUBEPOD_EGRESS_LOCAL_FORWARDS",
+					Value: string(rawForwards),
+				})
+			}
+		}
 		if spec.NetworkPolicy != nil && spec.NetworkPolicy.UpstreamProxy != "" {
 			egressEnv = append(egressEnv, EnvVar{
 				Name:  "CUBEPOD_UPSTREAM_PROXY",
