@@ -564,3 +564,139 @@ func TestMITMHTTP1_WebSocketUpgrade(t *testing.T) {
 		t.Fatalf("unexpected echoed payload %q", echoed)
 	}
 }
+
+func TestMITMHTTP1StreamingFromH2Origin(t *testing.T) {
+	for _, mode := range []string{"transparent", "connect"} {
+		t.Run(mode, func(t *testing.T) {
+			release := make(chan struct{})
+			fx := newALPNFixture(t, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/empty" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				if r.Method == http.MethodHead {
+					return
+				}
+				_, _ = io.WriteString(w, "data: one\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+				_, _ = io.WriteString(w, "data: two\n\n")
+			}))
+
+			var tr *http.Transport
+			if mode == "connect" {
+				proxyURL, _ := url.Parse(fx.proxySrv.URL)
+				tr = &http.Transport{
+					Proxy:             http.ProxyURL(proxyURL),
+					ForceAttemptHTTP2: false,
+					TLSNextProto:      make(map[string]func(string, *tls.Conn) http.RoundTripper),
+					TLSClientConfig: &tls.Config{
+						RootCAs:    fx.mitmCA.CertPool(),
+						NextProtos: []string{"http/1.1"},
+					},
+				}
+			} else {
+				tr = &http.Transport{
+					ForceAttemptHTTP2: false,
+					TLSNextProto:      make(map[string]func(string, *tls.Conn) http.RoundTripper),
+					DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", fx.listener.Addr().String())
+					},
+					TLSClientConfig: &tls.Config{
+						ServerName: alpnHost,
+						RootCAs:    fx.mitmCA.CertPool(),
+						NextProtos: []string{"http/1.1"},
+					},
+				}
+			}
+			client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+
+			req, _ := http.NewRequest(http.MethodGet, "https://"+alpnHost+"/events", nil)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("SSE request failed: %v", err)
+			}
+			if resp.ProtoMajor != 1 || resp.ProtoMinor != 1 {
+				_ = resp.Body.Close()
+				t.Fatalf("expected HTTP/1.1, got %s", resp.Proto)
+			}
+			if len(resp.TransferEncoding) != 1 || resp.TransferEncoding[0] != "chunked" {
+				_ = resp.Body.Close()
+				t.Fatalf("expected chunked Transfer-Encoding, got %v", resp.TransferEncoding)
+			}
+
+			first := make(chan string, 1)
+			go func() {
+				buf := make([]byte, len("data: one\n\n"))
+				_, _ = io.ReadFull(resp.Body, buf)
+				first <- string(buf)
+			}()
+			select {
+			case got := <-first:
+				if got != "data: one\n\n" {
+					close(release)
+					_ = resp.Body.Close()
+					t.Fatalf("unexpected first event %q", got)
+				}
+			case <-time.After(3 * time.Second):
+				close(release)
+				_ = resp.Body.Close()
+				t.Fatalf("first chunk was buffered until upstream closed the body")
+			}
+
+			close(release)
+			done := make(chan struct{})
+			var rest []byte
+			var readErr error
+			go func() {
+				rest, readErr = io.ReadAll(resp.Body)
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				_ = resp.Body.Close()
+				t.Fatalf("HTTP/1.1 client hung waiting for EOF after upstream closed SSE stream")
+			}
+			_ = resp.Body.Close()
+			if readErr != nil {
+				t.Fatalf("ReadAll error: %v", readErr)
+			}
+			if string(rest) != "data: two\n\n" {
+				t.Fatalf("unexpected remainder %q", rest)
+			}
+
+			// Keep-alive connection must remain usable for subsequent requests,
+			// and 204/HEAD must not be chunked.
+			emptyResp, err := client.Get("https://" + alpnHost + "/empty")
+			if err != nil {
+				t.Fatalf("204 request failed: %v", err)
+			}
+			_ = emptyResp.Body.Close()
+			if emptyResp.StatusCode != http.StatusNoContent {
+				t.Fatalf("expected 204, got %d", emptyResp.StatusCode)
+			}
+			if len(emptyResp.TransferEncoding) != 0 {
+				t.Fatalf("204 should not have Transfer-Encoding, got %v", emptyResp.TransferEncoding)
+			}
+
+			headResp, err := client.Head("https://" + alpnHost + "/events")
+			if err != nil {
+				t.Fatalf("HEAD request failed: %v", err)
+			}
+			_ = headResp.Body.Close()
+			if headResp.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 on HEAD, got %d", headResp.StatusCode)
+			}
+			if len(headResp.TransferEncoding) != 0 {
+				t.Fatalf("HEAD should not have Transfer-Encoding, got %v", headResp.TransferEncoding)
+			}
+		})
+	}
+}

@@ -962,9 +962,20 @@ func (p *EgressProxy) serveMITMHTTP1(tlsConn *tls.Conn, upstreamTransport *http.
 
 		// The upstream leg may have negotiated HTTP/2; always frame the reply as HTTP/1.1.
 		resp.Proto, resp.ProtoMajor, resp.ProtoMinor = "HTTP/1.1", 1, 1
+		bodyAllowed := respBodyAllowed(resp.StatusCode) && req.Method != http.MethodHead
+		// If an HTTP/1.1 response has unknown length without chunked framing (for
+		// example, an HTTP/2 SSE stream), Response.Write falls back to
+		// EOF-delimited framing on an internal clone without updating resp.Close.
+		// Promote it to chunked transfer encoding for HTTP/1.1 clients so the
+		// stream terminates with 0\r\n\r\n and preserves keep-alive.
+		if bodyAllowed && resp.ContentLength < 0 && !isChunkedTE(resp.TransferEncoding) && req.ProtoAtLeast(1, 1) {
+			resp.Header.Del("Content-Length")
+			resp.TransferEncoding = []string{"chunked"}
+		}
+		eofDelimited := bodyAllowed && resp.ContentLength < 0 && !isChunkedTE(resp.TransferEncoding)
 		writeErr := resp.Write(tlsConn)
 		_ = resp.Body.Close()
-		if writeErr != nil || req.Close || resp.Close || !req.ProtoAtLeast(1, 1) {
+		if writeErr != nil || req.Close || resp.Close || eofDelimited || !req.ProtoAtLeast(1, 1) {
 			return
 		}
 	}
@@ -1080,6 +1091,17 @@ func writeMITMErrorResponse(w io.Writer, statusCode int, body string) error {
 	resp.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	resp.Header.Set("Connection", "close")
 	return resp.Write(w)
+}
+
+func respBodyAllowed(status int) bool {
+	if status >= 100 && status <= 199 {
+		return false
+	}
+	return status != http.StatusNoContent && status != http.StatusNotModified
+}
+
+func isChunkedTE(te []string) bool {
+	return len(te) > 0 && strings.EqualFold(te[0], "chunked")
 }
 
 func (p *EgressProxy) getMITMCert(host string) (tls.Certificate, error) {
