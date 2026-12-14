@@ -424,8 +424,29 @@ func createPodTemplateWithStatus(ctx context.Context, kc KubeClient, ns string, 
 	return nil
 }
 
+// imageRepository strips any @digest and :tag suffix from a container image
+// reference while preserving registry ports (e.g. "localhost:5000/repo:v1" -> "localhost:5000/repo").
+func imageRepository(ref string) string {
+	s := strings.TrimSpace(ref)
+	if idx := strings.Index(s, "@"); idx >= 0 {
+		s = s[:idx]
+	}
+	lastSlash := strings.LastIndex(s, "/")
+	if colon := strings.LastIndex(s, ":"); colon > lastSlash {
+		s = s[:colon]
+	}
+	return s
+}
+
+func sameImageRepository(a, b string) bool {
+	ra := imageRepository(a)
+	rb := imageRepository(b)
+	return ra != "" && ra == rb
+}
+
 // EnsureSeededTemplates ensures the three default PodTemplates are present if absent.
-// It indexes them and does not overwrite existing objects.
+// It indexes them and does not overwrite existing objects, except to clear legacy
+// default poddImage pins from the same repository so upgrades take effect.
 func (r *Reconciler) EnsureSeededTemplates(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -434,9 +455,17 @@ func (r *Reconciler) EnsureSeededTemplates(ctx context.Context) error {
 		if list, err := r.kubeClient.ListPodTemplates(ctx, r.namespace); err == nil {
 			for _, tpl := range list {
 				cp := tpl
+				if cp.Spec.PoddImage != "" && r.poddInjectorImage != "" && sameImageRepository(cp.Spec.PoddImage, r.poddInjectorImage) {
+					cp.Spec.PoddImage = ""
+					if err := r.kubeClient.UpdatePodTemplate(ctx, cp); err == nil {
+						if fresh, gerr := r.kubeClient.GetPodTemplate(ctx, r.namespace, cp.Metadata.Name); gerr == nil && fresh != nil {
+							cp.Metadata.ResourceVersion = fresh.Metadata.ResourceVersion
+						}
+					}
+				}
 				r.templateObjects[tpl.Metadata.Name] = &cp
 				_ = r.indexTemplateLocked(&cp)
-				r.templates[tpl.Metadata.Name] = tpl.Spec
+				r.templates[tpl.Metadata.Name] = cp.Spec
 			}
 		}
 	}
@@ -481,7 +510,6 @@ func (r *Reconciler) EnsureSeededTemplates(ctx context.Context) error {
 				Egress:           egressCfg,
 				RuntimeClassName: r.defaultRuntimeClass,
 				Image:            s.image,
-				PoddImage:        r.poddInjectorImage,
 				Names:            s.names,
 				CPUCount:         s.cpu,
 				MemoryMB:         s.mem,
@@ -1091,7 +1119,6 @@ func (r *Reconciler) CreateTemplate(ctx context.Context, req CreateTemplateReque
 		Spec: v1alpha1.PodTemplateSpec{
 			RuntimeClassName: r.defaultRuntimeClass,
 			Image:            "cubepod.io/unbuilt:waiting",
-			PoddImage:        r.poddInjectorImage,
 			Names:            names,
 			CPUCount:         cpu,
 			MemoryMB:         mem,

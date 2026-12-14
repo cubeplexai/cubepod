@@ -566,6 +566,9 @@ func BuildPodManifest(boxName string, tpl v1alpha1.PodTemplateSpec, spec v1alpha
 
 	poddImg := tpl.PoddImage
 	if poddImg == "" {
+		poddImg = opts.DefaultPoddImage
+	}
+	if poddImg == "" {
 		poddImg = "cubepod-podd:latest"
 	}
 
