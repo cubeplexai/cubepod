@@ -672,3 +672,22 @@ func TestBuildPodManifest_HostPathFallsBackOnCustomPoddImage(t *testing.T) {
 		t.Fatalf("expected writable mount on initContainer fallback")
 	}
 }
+
+func TestBuildPodManifest_EmptyTemplatePoddImageUsesDefault(t *testing.T) {
+	tpl := v1alpha1.PodTemplateSpec{
+		RuntimeClassName: "kata-clh",
+		Image:            "ubuntu:24.04",
+	}
+	spec := v1alpha1.PodBoxSpec{TemplateRef: "default-tpl", RootfsGeneration: 1}
+	status := v1alpha1.PodBoxStatus{PodName: "default-box"}
+
+	pod := controller.BuildPodManifest("default-box", tpl, spec, status, controller.PodBuildOptions{
+		VolumeMode:        "Block",
+		PoddInjectionMode: controller.PoddInjectionModeInitContainer,
+		DefaultPoddImage:  "ghcr.io/cubeplexai/cubepod-podd:v0.8.4",
+	})
+
+	if len(pod.InitContainers) != 1 || pod.InitContainers[0].Image != "ghcr.io/cubeplexai/cubepod-podd:v0.8.4" {
+		t.Fatalf("expected initContainer to use DefaultPoddImage v0.8.4, got %+v", pod.InitContainers)
+	}
+}

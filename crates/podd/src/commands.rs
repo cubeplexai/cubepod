@@ -12,11 +12,23 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::files::decompress_if_gzip;
+use crate::files::{create_dir_all_with_owner, decompress_if_gzip};
 use crate::http::{write_json, write_response, HttpRequest};
 use crate::json::{escape_json, JsonValue};
-use crate::startcmd::{configure_command_credentials, exit_code_from_status, spawn_tracked};
+use crate::startcmd::{
+    configure_command_credentials, exit_code_from_status, spawn_tracked, ResolvedCredentials,
+};
 use crate::DaemonConfig;
+
+fn ensure_workdir(workdir: &str, creds: &ResolvedCredentials) {
+    let path = Path::new(workdir);
+    if let Some(uid) = creds.uid {
+        let gid = creds.gid.unwrap_or(uid);
+        let _ = create_dir_all_with_owner(path, uid, gid);
+    } else {
+        let _ = std::fs::create_dir_all(path);
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunRequest {
@@ -419,8 +431,6 @@ pub fn handle_command_run(
     let eff_workdir = run_req.workdir.unwrap_or_else(|| config.workdir.clone());
     let background = run_req.background;
 
-    let _ = std::fs::create_dir_all(&eff_workdir);
-
     let shell = if Path::new("/bin/bash").exists() {
         "/bin/bash"
     } else {
@@ -432,16 +442,23 @@ pub fn handle_command_run(
     cmd.current_dir(&eff_workdir);
     cmd.process_group(0);
 
-    if let Err(e) =
-        configure_command_credentials(&mut cmd, run_req.uid, run_req.gid, run_req.user.as_deref())
-    {
-        let resp = format!(
-            r#"{{"error":"invalid_credentials","details":"{}"}}"#,
-            escape_json(&e)
-        );
-        write_json(stream, "400 Bad Request", &resp);
-        return;
-    }
+    let resolved = match configure_command_credentials(
+        &mut cmd,
+        run_req.uid,
+        run_req.gid,
+        run_req.user.as_deref(),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = format!(
+                r#"{{"error":"invalid_credentials","details":"{}"}}"#,
+                escape_json(&e)
+            );
+            write_json(stream, "400 Bad Request", &resp);
+            return;
+        }
+    };
+    ensure_workdir(&eff_workdir, &resolved);
 
     for (k, v) in &run_req.envs {
         cmd.env(k, v);
@@ -1159,8 +1176,6 @@ pub fn handle_connectrpc_pty_start(
         .map(|s| s.to_string())
         .unwrap_or_else(|| config.workdir.clone());
 
-    let _ = std::fs::create_dir_all(&eff_workdir);
-
     let client_supplied_id = json
         .get("id")
         .or_else(|| proc_obj.get("id"))
@@ -1241,19 +1256,23 @@ pub fn handle_connectrpc_pty_start(
     for (k, v) in &envs {
         cmd.env(k, v);
     }
-    if let Err(e) = configure_command_credentials(&mut cmd, uid, gid, req_user) {
-        let err_json = format!(
-            r#"{{"code":"invalid_argument","message":"{}"}}"#,
-            escape_json(&e)
-        );
-        write_response(
-            stream,
-            "400 Bad Request",
-            "application/json",
-            err_json.as_bytes(),
-        );
-        return;
-    }
+    let resolved = match configure_command_credentials(&mut cmd, uid, gid, req_user) {
+        Ok(r) => r,
+        Err(e) => {
+            let err_json = format!(
+                r#"{{"code":"invalid_argument","message":"{}"}}"#,
+                escape_json(&e)
+            );
+            write_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                err_json.as_bytes(),
+            );
+            return;
+        }
+    };
+    ensure_workdir(&eff_workdir, &resolved);
 
     let (slave_in, slave_out, slave_err) = match (
         dup_cloexec(slave_owned.as_raw_fd()),
@@ -1597,8 +1616,6 @@ pub fn handle_connectrpc_process_start(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
 
-    let _ = std::fs::create_dir_all(&eff_workdir);
-
     let shell = if Path::new("/bin/bash").exists() {
         "/bin/bash"
     } else {
@@ -1611,19 +1628,23 @@ pub fn handle_connectrpc_process_start(
     // Spawn process in a dedicated process group
     cmd.process_group(0);
 
-    if let Err(e) = configure_command_credentials(&mut cmd, uid, gid, req_user) {
-        let err_json = format!(
-            r#"{{"code":"invalid_argument","message":"{}"}}"#,
-            escape_json(&e)
-        );
-        write_response(
-            stream,
-            "400 Bad Request",
-            "application/json",
-            err_json.as_bytes(),
-        );
-        return;
-    }
+    let resolved = match configure_command_credentials(&mut cmd, uid, gid, req_user) {
+        Ok(r) => r,
+        Err(e) => {
+            let err_json = format!(
+                r#"{{"code":"invalid_argument","message":"{}"}}"#,
+                escape_json(&e)
+            );
+            write_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                err_json.as_bytes(),
+            );
+            return;
+        }
+    };
+    ensure_workdir(&eff_workdir, &resolved);
 
     for (k, v) in &envs {
         cmd.env(k, v);

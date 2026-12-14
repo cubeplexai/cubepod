@@ -989,7 +989,7 @@ pub fn handle_archive_sync(
         }
 
         let dest_path = Path::new(dest_str);
-        if let Err(e) = std::fs::create_dir_all(dest_path) {
+        if let Err(e) = create_dir_all_with_owner(dest_path, uid, gid) {
             let resp = format!(
                 r#"{{"error":"failed_to_create_dest","details":"{}"}}"#,
                 escape_json(&e.to_string())
@@ -1051,7 +1051,7 @@ pub fn handle_archive_sync(
     }
 
     let dest_path = Path::new(dest_str);
-    if let Err(e) = std::fs::create_dir_all(dest_path) {
+    if let Err(e) = create_dir_all_with_owner(dest_path, uid, gid) {
         let resp = format!(
             r#"{{"error":"failed_to_create_dest","details":"{}"}}"#,
             escape_json(&e.to_string())

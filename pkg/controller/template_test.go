@@ -2302,3 +2302,103 @@ func TestPodTemplate_SubresourceStatusPersistenceAndBuildStart(t *testing.T) {
 		t.Fatalf("stored PodTemplate status clobbered after tag mutations: err=%v stored=%+v", err, stored)
 	}
 }
+
+func TestEnsureSeededTemplates_UnpinsLegacyDefaultPoddImageAndPreservesCustom(t *testing.T) {
+	ctx := context.Background()
+	kc := controller.NewMemoryKubeClient()
+
+	// Pre-populate a legacy seeded template pinned to an older tag of the default repo,
+	// plus a custom template pinned to a different repository.
+	if err := kc.CreatePodTemplate(ctx, v1alpha1.PodTemplate{
+		Metadata: v1alpha1.ObjectMeta{Name: "cubeplex-ubuntu24-desktop", Namespace: "cubepod-workloads"},
+		Spec: v1alpha1.PodTemplateSpec{
+			Image:     "ghcr.io/cubeplexai/cubeplex-sandbox:v0.10.0",
+			PoddImage: "ghcr.io/cubeplexai/cubepod-podd:v0.8.3",
+		},
+		Status: v1alpha1.PodTemplateStatus{
+			TemplateID:  "tpl_cubeplex-ubuntu24-desktop",
+			BuildStatus: v1alpha1.BuildStatusReady,
+			ReadyImage:  "ghcr.io/cubeplexai/cubeplex-sandbox:v0.10.0",
+		},
+	}); err != nil {
+		t.Fatalf("seed legacy template failed: %v", err)
+	}
+	if err := kc.CreatePodTemplate(ctx, v1alpha1.PodTemplate{
+		Metadata: v1alpha1.ObjectMeta{Name: "custom-podd-tpl", Namespace: "cubepod-workloads"},
+		Spec: v1alpha1.PodTemplateSpec{
+			Image:     "ubuntu:24.04",
+			PoddImage: "custom.registry:5000/my-podd:dev",
+		},
+		Status: v1alpha1.PodTemplateStatus{
+			TemplateID:  "tpl_custom-podd-tpl",
+			BuildStatus: v1alpha1.BuildStatusReady,
+			ReadyImage:  "ubuntu:24.04",
+		},
+	}); err != nil {
+		t.Fatalf("seed custom template failed: %v", err)
+	}
+
+	r := controller.NewReconciler(
+		controller.WithKubeClient(kc),
+		controller.WithNamespace("cubepod-workloads"),
+		controller.WithE2BTemplateAPI(true),
+		controller.WithPoddInjectorImage("ghcr.io/cubeplexai/cubepod-podd:v0.8.4"),
+	)
+	if err := r.EnsureSeededTemplates(ctx); err != nil {
+		t.Fatalf("EnsureSeededTemplates failed: %v", err)
+	}
+
+	// Legacy same-repo pin must be cleared in Kube and resolve dynamically to v0.8.4.
+	storedSeeded, err := kc.GetPodTemplate(ctx, "cubepod-workloads", "cubeplex-ubuntu24-desktop")
+	if err != nil {
+		t.Fatalf("GetPodTemplate failed: %v", err)
+	}
+	if storedSeeded.Spec.PoddImage != "" {
+		t.Fatalf("expected legacy same-repo PoddImage to be cleared, got %q", storedSeeded.Spec.PoddImage)
+	}
+	resolvedSeeded, err := r.ResolveTemplate("cubeplex-ubuntu24-desktop")
+	if err != nil {
+		t.Fatalf("ResolveTemplate(cubeplex-ubuntu24-desktop) failed: %v", err)
+	}
+	if resolvedSeeded.TemplateSpec.PoddImage != "ghcr.io/cubeplexai/cubepod-podd:v0.8.4" {
+		t.Fatalf("expected resolved PoddImage v0.8.4, got %q", resolvedSeeded.TemplateSpec.PoddImage)
+	}
+
+	// Newly seeded templates (e.g. debian-12) must leave Spec.PoddImage empty in Kube.
+	storedDebian, err := kc.GetPodTemplate(ctx, "cubepod-workloads", "debian-12")
+	if err != nil {
+		t.Fatalf("GetPodTemplate(debian-12) failed: %v", err)
+	}
+	if storedDebian.Spec.PoddImage != "" {
+		t.Fatalf("expected newly seeded debian-12 Spec.PoddImage to be empty, got %q", storedDebian.Spec.PoddImage)
+	}
+
+	// Newly created API templates must also leave Spec.PoddImage empty in Kube.
+	created, err := r.CreateTemplate(ctx, controller.CreateTemplateRequest{Name: "api-tpl"}, "")
+	if err != nil {
+		t.Fatalf("CreateTemplate failed: %v", err)
+	}
+	storedCreated, ok := r.GetPodTemplate(created.TemplateID)
+	if !ok {
+		t.Fatalf("GetPodTemplate(%s) not found", created.TemplateID)
+	}
+	if storedCreated.Spec.PoddImage != "" {
+		t.Fatalf("expected API-created template Spec.PoddImage to be empty, got %q", storedCreated.Spec.PoddImage)
+	}
+
+	// Custom different-repo PoddImage override must be preserved.
+	storedCustom, err := kc.GetPodTemplate(ctx, "cubepod-workloads", "custom-podd-tpl")
+	if err != nil {
+		t.Fatalf("GetPodTemplate(custom-podd-tpl) failed: %v", err)
+	}
+	if storedCustom.Spec.PoddImage != "custom.registry:5000/my-podd:dev" {
+		t.Fatalf("expected custom PoddImage preserved, got %q", storedCustom.Spec.PoddImage)
+	}
+	resolvedCustom, err := r.ResolveTemplate("custom-podd-tpl")
+	if err != nil {
+		t.Fatalf("ResolveTemplate(custom-podd-tpl) failed: %v", err)
+	}
+	if resolvedCustom.TemplateSpec.PoddImage != "custom.registry:5000/my-podd:dev" {
+		t.Fatalf("expected resolved custom PoddImage preserved, got %q", resolvedCustom.TemplateSpec.PoddImage)
+	}
+}
