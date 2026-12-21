@@ -175,6 +175,17 @@ spec:
                             type: array
                             items:
                               type: string
+                resources:
+                  type: object
+                  properties:
+                    cpuRequest:
+                      type: string
+                    cpuLimit:
+                      type: string
+                    memoryRequest:
+                      type: string
+                    memoryLimit:
+                      type: string
             status:
               type: object
               properties:

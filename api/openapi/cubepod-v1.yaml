@@ -2547,6 +2547,22 @@ components:
             workspaceSize:
               type: string
               default: "20Gi"
+            resource:
+              type: object
+              description: Optional per-sandbox CPU and memory resource overrides (Kubernetes quantity strings)
+              properties:
+                cpu:
+                  type: string
+                  example: "2"
+                memory:
+                  type: string
+                  example: "4Gi"
+                cpuRequest:
+                  type: string
+                  example: "500m"
+                memoryRequest:
+                  type: string
+                  example: "1Gi"
             networkPolicy:
               type: object
               properties:
