@@ -803,6 +803,49 @@ func (r *Reconciler) applyTemplateDefaults(tpl *v1alpha1.PodTemplateSpec) {
 	}
 }
 
+// applyResolvedTemplateResources reconciles E2B numeric template fields, explicit Kubernetes
+// ResourceRequirements on the PodTemplate, and optional per-sandbox PodBoxSpec.Resources
+// overrides without letting unset E2B defaults clobber explicit template limits.
+func applyResolvedTemplateResources(
+	tpl *v1alpha1.PodTemplateSpec,
+	resolved *ResolvedTemplate,
+	override *v1alpha1.ResourceRequirements,
+) {
+	if tpl == nil {
+		return
+	}
+	if tpl.CPUCount > 0 {
+		tpl.Resources.CPULimit = fmt.Sprintf("%d", tpl.CPUCount)
+	} else if tpl.Resources.CPULimit == "" && resolved != nil && resolved.CPUCount > 0 {
+		tpl.Resources.CPULimit = fmt.Sprintf("%d", resolved.CPUCount)
+	}
+	if tpl.MemoryMB > 0 {
+		tpl.Resources.MemoryLimit = fmt.Sprintf("%dMi", tpl.MemoryMB)
+	} else if tpl.Resources.MemoryLimit == "" && resolved != nil && resolved.MemoryMB > 0 {
+		tpl.Resources.MemoryLimit = fmt.Sprintf("%dMi", resolved.MemoryMB)
+	}
+	if tpl.DiskSizeMB > 0 {
+		tpl.Storage.RootfsSize = fmt.Sprintf("%dMi", tpl.DiskSizeMB)
+	} else if tpl.Storage.RootfsSize == "" && resolved != nil && resolved.DiskSizeMB > 0 {
+		tpl.Storage.RootfsSize = fmt.Sprintf("%dMi", resolved.DiskSizeMB)
+	}
+	if override != nil {
+		if v := strings.TrimSpace(override.CPURequest); v != "" {
+			tpl.Resources.CPURequest = v
+		}
+		if v := strings.TrimSpace(override.CPULimit); v != "" {
+			tpl.Resources.CPULimit = v
+		}
+		if v := strings.TrimSpace(override.MemoryRequest); v != "" {
+			tpl.Resources.MemoryRequest = v
+		}
+		if v := strings.TrimSpace(override.MemoryLimit); v != "" {
+			tpl.Resources.MemoryLimit = v
+		}
+	}
+	v1alpha1.ClampResourceRequests(&tpl.Resources)
+}
+
 func (r *Reconciler) defaultTemplate(templateID string) v1alpha1.PodTemplateSpec {
 	img := templateID
 	if img == "" {
@@ -1041,15 +1084,7 @@ func (r *Reconciler) ReconcileWarmPool(ctx context.Context, poolName string, spe
 			tpl.RunAsUser = resolved.RunAsUser
 			tpl.RunAsGroup = resolved.RunAsGroup
 			tpl.RunAsUsername = resolved.RunAsUsername
-			if resolved.CPUCount > 0 {
-				tpl.Resources.CPULimit = fmt.Sprintf("%d", resolved.CPUCount)
-			}
-			if resolved.MemoryMB > 0 {
-				tpl.Resources.MemoryLimit = fmt.Sprintf("%dMi", resolved.MemoryMB)
-			}
-			if resolved.DiskSizeMB > 0 {
-				tpl.Storage.RootfsSize = fmt.Sprintf("%dMi", resolved.DiskSizeMB)
-			}
+			applyResolvedTemplateResources(&tpl, resolved, nil)
 		} else {
 			var ok bool
 			tpl, ok = r.templates[spec.TemplateRef]
@@ -1759,15 +1794,7 @@ func (r *Reconciler) ReconcileWithTimings(ctx context.Context, name string, spec
 	tpl.RunAsUser = resolved.RunAsUser
 	tpl.RunAsGroup = resolved.RunAsGroup
 	tpl.RunAsUsername = resolved.RunAsUsername
-	if resolved.CPUCount > 0 {
-		tpl.Resources.CPULimit = fmt.Sprintf("%d", resolved.CPUCount)
-	}
-	if resolved.MemoryMB > 0 {
-		tpl.Resources.MemoryLimit = fmt.Sprintf("%dMi", resolved.MemoryMB)
-	}
-	if resolved.DiskSizeMB > 0 {
-		tpl.Storage.RootfsSize = fmt.Sprintf("%dMi", resolved.DiskSizeMB)
-	}
+	applyResolvedTemplateResources(&tpl, resolved, spec.Resources)
 	r.applyTemplateDefaults(&tpl)
 
 	createdCold := false
@@ -1777,7 +1804,7 @@ func (r *Reconciler) ReconcileWithTimings(ctx context.Context, name string, spec
 
 	opName := "reconcile"
 	if !exists {
-		if spec.WarmPoolRef != "" && spec.ForkFrom == nil && spec.VolumeKey == "" && len(spec.VolumeMounts) == 0 && spec.NetworkPolicy == nil {
+		if spec.WarmPoolRef != "" && spec.ForkFrom == nil && spec.VolumeKey == "" && len(spec.VolumeMounts) == 0 && spec.NetworkPolicy == nil && spec.Resources == nil {
 			opName = "warm_claim"
 		} else {
 			opName = "cold_start"

@@ -373,6 +373,9 @@ type PodBoxSpec struct {
 
 	// NetworkPolicy defines zero-trust egress rules and secret bindings for this sandbox.
 	NetworkPolicy *NetworkPolicySpec `json:"networkPolicy,omitempty"`
+
+	// Resources optionally overrides CPU and memory requests/limits from the PodTemplate.
+	Resources *ResourceRequirements `json:"resources,omitempty"`
 }
 
 // WorkspaceBlockMount returns the first block volume mount targeting /workspace, or nil.

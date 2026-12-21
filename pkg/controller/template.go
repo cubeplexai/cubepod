@@ -584,9 +584,11 @@ func (r *Reconciler) resolveTemplateLocked(templateID string) (*ResolvedTemplate
 		}
 
 		tpl, ok := r.templates[effectiveID]
+		fromRegistered := ok
 		if !ok {
 			if obj, exists := r.templateObjects[effectiveID]; exists {
 				tpl = obj.Spec
+				fromRegistered = true
 			} else {
 				tpl = r.defaultTemplate(effectiveID)
 			}
@@ -600,11 +602,16 @@ func (r *Reconciler) resolveTemplateLocked(templateID string) (*ResolvedTemplate
 			img = "ubuntu:24.04"
 		}
 
+		cpu, mem, disk := int32(2), int32(2048), int32(10240)
+		if fromRegistered {
+			cpu, mem, disk = resolveTemplateResourceView(tpl)
+		}
+
 		return &ResolvedTemplate{
 			Image:         img,
-			CPUCount:      2,
-			MemoryMB:      2048,
-			DiskSizeMB:    10240,
+			CPUCount:      cpu,
+			MemoryMB:      mem,
+			DiskSizeMB:    disk,
 			StartCmd:      tpl.StartCmd,
 			ReadyCmd:      tpl.ReadyCmd,
 			RunAsUser:     tpl.RunAsUser,
@@ -638,18 +645,7 @@ func (r *Reconciler) resolveTemplateLocked(templateID string) (*ResolvedTemplate
 				return nil, fmt.Errorf("%w: %s", ErrTemplateNotReady, target)
 			}
 
-			cpu := obj.Spec.CPUCount
-			if cpu <= 0 {
-				cpu = 2
-			}
-			mem := obj.Spec.MemoryMB
-			if mem <= 0 {
-				mem = 2048
-			}
-			disk := obj.Spec.DiskSizeMB
-			if disk <= 0 {
-				disk = 10240
-			}
+			cpu, mem, disk := resolveTemplateResourceView(obj.Spec)
 
 			tplSpec := obj.Spec
 			if tplSpec.RuntimeClassName == "" && r.runtimeClassSet {
@@ -691,11 +687,12 @@ func (r *Reconciler) resolveTemplateLocked(templateID string) (*ResolvedTemplate
 			if img == "" {
 				img = obj.Spec.Image
 			}
+			cpu, mem, disk := resolveTemplateResourceView(obj.Spec)
 			return &ResolvedTemplate{
 				Image:         img,
-				CPUCount:      2,
-				MemoryMB:      2048,
-				DiskSizeMB:    10240,
+				CPUCount:      cpu,
+				MemoryMB:      mem,
+				DiskSizeMB:    disk,
 				StartCmd:      obj.Spec.StartCmd,
 				ReadyCmd:      obj.Spec.ReadyCmd,
 				RunAsUser:     obj.Spec.RunAsUser,
@@ -724,6 +721,36 @@ func (r *Reconciler) resolveTemplateLocked(templateID string) (*ResolvedTemplate
 
 	// 5. Otherwise 404 template not found
 	return nil, fmt.Errorf("%w: %s", ErrTemplateNotFound, target)
+}
+
+// resolveTemplateResourceView computes the E2B numeric resource view (cpuCount, memoryMB,
+// diskSizeMB) from a PodTemplateSpec. Explicit E2B numeric fields take precedence; when unset,
+// it derives values from spec.resources / spec.storage before falling back to defaults.
+func resolveTemplateResourceView(spec v1alpha1.PodTemplateSpec) (cpu, mem, disk int32) {
+	cpu = spec.CPUCount
+	if cpu <= 0 {
+		cpu = v1alpha1.CPUCountFromLimit(spec.Resources.CPULimit)
+	}
+	if cpu <= 0 {
+		cpu = 2
+	}
+
+	mem = spec.MemoryMB
+	if mem <= 0 {
+		mem = v1alpha1.MemoryMBFromLimit(spec.Resources.MemoryLimit)
+	}
+	if mem <= 0 {
+		mem = 2048
+	}
+
+	disk = spec.DiskSizeMB
+	if disk <= 0 {
+		disk = v1alpha1.MemoryMBFromLimit(spec.Storage.RootfsSize)
+	}
+	if disk <= 0 {
+		disk = 10240
+	}
+	return cpu, mem, disk
 }
 
 // TemplateBuildMetricsSnapshot holds Prometheus-ready counters and duration histogram buckets.
