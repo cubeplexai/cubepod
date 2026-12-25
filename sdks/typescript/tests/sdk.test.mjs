@@ -135,7 +135,15 @@ test('Sandbox lifecycle, resetRootfs, fork, lease, panel endpoint, and getHost(p
     }
     if (req.method === 'POST' && u.pathname === '/sandboxes/cpod-1/reset-rootfs') {
       rootfsGen += 1;
-      res.end(JSON.stringify({ sandboxID: 'cpod-1', templateID: 'ubuntu:24.04', state: 'Running', rootfsGeneration: rootfsGen }));
+      res.end(
+        JSON.stringify({
+          sandboxID: 'cpod-1',
+          templateID: 'ubuntu:24.04',
+          state: 'Running',
+          rootfsGeneration: rootfsGen,
+          metadata: parsed?.refresh_image ? { refreshed: 'true' } : undefined,
+        }),
+      );
       return;
     }
     if (req.method === 'POST' && u.pathname === '/sandboxes/cpod-1/fork') {
@@ -223,6 +231,11 @@ test('Sandbox lifecycle, resetRootfs, fork, lease, panel endpoint, and getHost(p
 
     const reset = await reconnected.resetRootfs();
     assert.equal(reset.rootfsGeneration, 2);
+    assert.equal(reset.metadata, undefined);
+
+    const resetRefreshed = await reconnected.resetRootfs({ refreshImage: true });
+    assert.equal(resetRefreshed.rootfsGeneration, 3);
+    assert.equal(resetRefreshed.metadata?.refreshed, 'true');
 
     const child = await reconnected.fork({ volumeKey: 'ws-child', metadata: { parent: 'cpod-1' } });
     assert.ok(child instanceof Sandbox);

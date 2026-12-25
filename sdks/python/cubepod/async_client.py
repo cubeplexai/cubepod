@@ -178,9 +178,23 @@ class AsyncCubePod:
         resp.raise_for_status()
         return _parse_info(_json_dict(resp))
 
-    async def reset_rootfs(self, sandbox_id: str) -> SandboxInfo:
-        """Reset the persistent RootFS Upper volume while preserving /workspace."""
-        resp = await self._request("POST", f"/sandboxes/{sandbox_id}/reset-rootfs")
+    async def reset_rootfs(
+        self,
+        sandbox_id: str,
+        *,
+        refresh_image: bool = False,
+    ) -> SandboxInfo:
+        """Reset the persistent RootFS Upper volume while preserving /workspace.
+
+        Args:
+            sandbox_id: Target sandbox ID.
+            refresh_image: When True, clears the sandbox's pinned resolved image and
+                re-resolves the latest image from its templateRef. Defaults to False.
+        """
+        kwargs: dict[str, Any] = {}
+        if refresh_image:
+            kwargs["json"] = {"refresh_image": True}
+        resp = await self._request("POST", f"/sandboxes/{sandbox_id}/reset-rootfs", **kwargs)
         resp.raise_for_status()
         return _parse_info(_json_dict(resp))
 

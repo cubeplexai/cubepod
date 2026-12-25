@@ -80,6 +80,7 @@ await resumed.acquireLease(600);
 await resumed.refresh();
 
 // 清空 RootFS Upper 层修改，同时完好保留 /workspace
+// 传入 { refreshImage: true }（vNEXT 新增）可同时升级到最新模板镜像
 await resumed.resetRootfs();
 
 // 对 RootFS 与 Workspace 双卷执行约 1 秒的写时复制（CoW）克隆

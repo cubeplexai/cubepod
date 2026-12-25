@@ -91,7 +91,8 @@ await client.pause(box.sandbox_id)
 await client.connect(box.sandbox_id)
 
 # Wipe RootFS Upper changes (e.g., broken apt/pip state) while preserving /workspace
-await client.reset_rootfs(box.sandbox_id)
+# Pass refresh_image=True (Added in vNEXT) to also upgrade to the latest template image
+await client.reset_rootfs(box.sandbox_id, refresh_image=False)
 
 # Create a ~1s Copy-on-Write clone of both RootFS and Workspace volumes
 child = await client.fork(

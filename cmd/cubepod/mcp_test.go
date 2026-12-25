@@ -141,12 +141,19 @@ func setupMockGateway(t *testing.T) (*httptest.Server, *client.Client) {
 	})
 
 	mux.HandleFunc("POST /sandboxes/{id}/reset-rootfs", func(w http.ResponseWriter, r *http.Request) {
+		gen := int64(2)
+		var body struct {
+			RefreshImage bool `json:"refresh_image"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.RefreshImage {
+			gen = 3
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(client.SandboxRecord{
 			SandboxID:        r.PathValue("id"),
 			TemplateID:       "cubeplex-ubuntu24-desktop",
 			State:            "Running",
-			RootfsGeneration: 2,
+			RootfsGeneration: gen,
 		})
 	})
 
@@ -426,6 +433,23 @@ func TestMCP_ToolsCall_AllTools(t *testing.T) {
 				}
 			}`,
 			expectSub: `"rootfsGeneration": 2`,
+			expectErr: false,
+		},
+		{
+			name: "cubepod_reset_rootfs_refresh_image",
+			request: `{
+				"jsonrpc": "2.0",
+				"id": 160,
+				"method": "tools/call",
+				"params": {
+					"name": "cubepod_reset_rootfs",
+					"arguments": {
+						"sandboxID": "cpod-mcp-test-1",
+						"refreshImage": true
+					}
+				}
+			}`,
+			expectSub: `"rootfsGeneration": 3`,
 			expectErr: false,
 		},
 		{

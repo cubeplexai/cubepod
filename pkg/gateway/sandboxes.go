@@ -1587,8 +1587,23 @@ func (s *Server) handleAcquireLease(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(wireRec)
 }
 
+type resetRootfsReq struct {
+	RefreshImage      bool `json:"refresh_image,omitempty"`
+	RefreshImageCamel bool `json:"refreshImage,omitempty"`
+}
+
 func (s *Server) handleResetRootfs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("sandboxID")
+
+	var req resetRootfsReq
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	refreshImage := req.RefreshImage || req.RefreshImageCamel
+
 	unlock := s.acquireSandboxLock(id)
 	defer unlock()
 
@@ -1617,8 +1632,16 @@ func (s *Server) handleResetRootfs(w http.ResponseWriter, r *http.Request) {
 		NetworkPolicy:    cloneNetworkPolicy(recCopy.NetworkPolicy),
 		Resources:        cloneResourceRequirements(recCopy.Resources),
 	}, id)
-	status, err := s.reconciler.Reconcile(r.Context(), id, spec)
+	status, err := s.reconciler.Reconcile(r.Context(), id, spec, controller.WithRefreshImage(refreshImage))
 	if err != nil {
+		if errors.Is(err, controller.ErrTemplateNotFound) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		if errors.Is(err, controller.ErrTemplateNotReady) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1634,7 +1657,11 @@ func (s *Server) handleResetRootfs(w http.ResponseWriter, r *http.Request) {
 		recCopy.PoddURL = formatPoddURL(status.PodIP, recCopy.EnvdPort)
 		_ = waitForPoddReady(r.Context(), recCopy.PoddURL, 30*time.Second)
 	}
-	if err := s.startRuntimeSandbox(r.Context(), recCopy, "", nil); err != nil {
+	runtimeImage := ""
+	if refreshImage {
+		runtimeImage = s.reconciler.ResolvedImage(id)
+	}
+	if err := s.startRuntimeSandbox(r.Context(), recCopy, runtimeImage, nil); err != nil {
 		s.mu.Lock()
 		rec.RootfsGeneration = recCopy.RootfsGeneration
 		rec.State = string(status.Phase)
@@ -1660,9 +1687,13 @@ func (s *Server) handleResetRootfs(w http.ResponseWriter, r *http.Request) {
 	wireRec := cloneSandboxRecord(rec)
 	s.mu.Unlock()
 
-	s.emitSandboxEvent(wireRec.OwnerTenantHash, events.EventUpdated, wireRec, &events.EventData{
+	eventData := &events.EventData{
 		Reason: "RootfsReset",
-	})
+	}
+	if refreshImage {
+		eventData.ResolvedImage = s.reconciler.ResolvedImage(id)
+	}
+	s.emitSandboxEvent(wireRec.OwnerTenantHash, events.EventUpdated, wireRec, eventData)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(wireRec)
 }

@@ -214,6 +214,10 @@ var mcpTools = []MCPTool{
 					Type:        "string",
 					Description: "Target sandbox ID",
 				},
+				"refreshImage": {
+					Type:        "boolean",
+					Description: "When true, clear the pinned resolved image and re-resolve the latest image from the sandbox's template (default false)",
+				},
 			},
 			Required: []string{"sandboxID"},
 		},
@@ -513,7 +517,9 @@ func handleToolCall(ctx context.Context, c *client.Client, opts MCPOptions, rawP
 
 	case "cubepod_reset_rootfs":
 		var args struct {
-			SandboxID string `json:"sandboxID"`
+			SandboxID    string `json:"sandboxID"`
+			RefreshImage bool   `json:"refreshImage"`
+			RefreshSnake bool   `json:"refresh_image"`
 		}
 		if err := json.Unmarshal(argsJSON, &args); err != nil {
 			return &CallToolResult{Content: []MCPContent{{Type: "text", Text: fmt.Sprintf("invalid arguments: %v", err)}}, IsError: true}
@@ -521,7 +527,9 @@ func handleToolCall(ctx context.Context, c *client.Client, opts MCPOptions, rawP
 		if args.SandboxID == "" {
 			return &CallToolResult{Content: []MCPContent{{Type: "text", Text: "sandboxID is required"}}, IsError: true}
 		}
-		sb, err := c.ResetRootFS(ctx, args.SandboxID)
+		sb, err := c.ResetRootFSWithOptions(ctx, args.SandboxID, client.ResetRootFSOptions{
+			RefreshImage: args.RefreshImage || args.RefreshSnake,
+		})
 		if err != nil {
 			return &CallToolResult{Content: []MCPContent{{Type: "text", Text: err.Error()}}, IsError: true}
 		}

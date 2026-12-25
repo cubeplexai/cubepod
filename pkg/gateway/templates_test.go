@@ -1677,3 +1677,140 @@ func TestCEP0019_SandboxSpawnCountReadyCmdAndFork(t *testing.T) {
 		}
 	})
 }
+
+func TestGateway_ResetRootfsRefreshImage(t *testing.T) {
+	kc := controller.NewMemoryKubeClient()
+	r := controller.NewReconciler(
+		controller.WithE2BTemplateAPI(true),
+		controller.WithTemplateBuildEnabled(true),
+		controller.WithTemplateRegistry("registry.local:5000"),
+		controller.WithTemplateRepoPrefix("cubepod-templates"),
+		controller.WithKubeClient(kc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+	s := gateway.NewServer(r)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	// 1. Create and build template v1.
+	cResp, err := http.Post(ts.URL+"/templates", "application/json", strings.NewReader(`{"name":"gw-refresh"}`))
+	if err != nil {
+		t.Fatalf("POST /templates v1 failed: %v", err)
+	}
+	var tpl1 controller.CreateTemplateResponse
+	_ = json.NewDecoder(cResp.Body).Decode(&tpl1)
+	cResp.Body.Close()
+
+	bResp, err := http.Post(
+		fmt.Sprintf("%s/v2/templates/%s/builds/%s", ts.URL, tpl1.TemplateID, tpl1.BuildID),
+		"application/json",
+		strings.NewReader(`{"fromImage":"alpine:3.19"}`),
+	)
+	if err != nil {
+		t.Fatalf("StartBuild v1 failed: %v", err)
+	}
+	bResp.Body.Close()
+	v1Img := "alpine:3.19"
+
+	// 2. Create sandbox pinned to v1.
+	sbxResp, err := http.Post(ts.URL+"/sandboxes", "application/json", strings.NewReader(fmt.Sprintf(`{"templateID":%q}`, tpl1.TemplateID)))
+	if err != nil {
+		t.Fatalf("POST /sandboxes failed: %v", err)
+	}
+	var sbx gateway.SandboxRecord
+	_ = json.NewDecoder(sbxResp.Body).Decode(&sbx)
+	sbxResp.Body.Close()
+	if sbxResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating sandbox, got %d", sbxResp.StatusCode)
+	}
+
+	// 3. Rebuild template to v2.
+	cResp2, err := http.Post(ts.URL+"/templates", "application/json", strings.NewReader(`{"name":"gw-refresh"}`))
+	if err != nil {
+		t.Fatalf("POST /templates v2 failed: %v", err)
+	}
+	var tpl2 controller.CreateTemplateResponse
+	_ = json.NewDecoder(cResp2.Body).Decode(&tpl2)
+	cResp2.Body.Close()
+
+	bResp2, err := http.Post(
+		fmt.Sprintf("%s/v2/templates/%s/builds/%s", ts.URL, tpl2.TemplateID, tpl2.BuildID),
+		"application/json",
+		strings.NewReader(`{"fromImage":"alpine:3.20"}`),
+	)
+	if err != nil {
+		t.Fatalf("StartBuild v2 failed: %v", err)
+	}
+	bResp2.Body.Close()
+	v2Img := "alpine:3.20"
+
+	// 4. Default POST /sandboxes/{id}/reset-rootfs (empty body) keeps pinned v1 image.
+	r1, err := http.Post(ts.URL+"/sandboxes/"+sbx.SandboxID+"/reset-rootfs", "application/json", nil)
+	if err != nil {
+		t.Fatalf("default reset-rootfs failed: %v", err)
+	}
+	var rec1 gateway.SandboxRecord
+	_ = json.NewDecoder(r1.Body).Decode(&rec1)
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusOK || rec1.RootfsGeneration != 2 {
+		t.Fatalf("expected 200 gen=2, got status=%d gen=%d", r1.StatusCode, rec1.RootfsGeneration)
+	}
+	box1, _ := kc.GetPodBox(context.Background(), "cubepod-workloads", sbx.SandboxID)
+	if got := box1.Metadata.Annotations["cubepod.io/resolved-image"]; got != v1Img {
+		t.Fatalf("expected default reset-rootfs to keep %q, got %q", v1Img, got)
+	}
+
+	// 5. Invalid JSON body returns 400 E2B JSON error without changing generation.
+	rBad, err := http.Post(ts.URL+"/sandboxes/"+sbx.SandboxID+"/reset-rootfs", "application/json", strings.NewReader(`{invalid`))
+	if err != nil {
+		t.Fatalf("invalid json reset-rootfs failed: %v", err)
+	}
+	var badErr struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(rBad.Body).Decode(&badErr)
+	rBad.Body.Close()
+	if rBad.StatusCode != http.StatusBadRequest || badErr.Code != 400 {
+		t.Fatalf("expected 400 JSON error for invalid body, got status=%d body=%+v", rBad.StatusCode, badErr)
+	}
+
+	// 6. POST /sandboxes/{id}/reset-rootfs with {"refresh_image":true} updates resolved image to v2.
+	r2, err := http.Post(ts.URL+"/sandboxes/"+sbx.SandboxID+"/reset-rootfs", "application/json", strings.NewReader(`{"refresh_image":true}`))
+	if err != nil {
+		t.Fatalf("refresh_image=true reset-rootfs failed: %v", err)
+	}
+	var rec2 gateway.SandboxRecord
+	_ = json.NewDecoder(r2.Body).Decode(&rec2)
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusOK || rec2.RootfsGeneration != 3 {
+		t.Fatalf("expected 200 gen=3, got status=%d gen=%d", r2.StatusCode, rec2.RootfsGeneration)
+	}
+	box2, _ := kc.GetPodBox(context.Background(), "cubepod-workloads", sbx.SandboxID)
+	if got := box2.Metadata.Annotations["cubepod.io/resolved-image"]; got != v2Img {
+		t.Fatalf("expected refreshed resolved-image %q, got %q", v2Img, got)
+	}
+
+	// 7. When template is deleted, refresh_image=true returns 404 E2B JSON error and preserves old state.
+	if err := r.DeleteTemplate(context.Background(), tpl1.TemplateID, true); err != nil {
+		t.Fatalf("DeleteTemplate force failed: %v", err)
+	}
+	r3, err := http.Post(ts.URL+"/sandboxes/"+sbx.SandboxID+"/reset-rootfs", "application/json", strings.NewReader(`{"refresh_image":true}`))
+	if err != nil {
+		t.Fatalf("deleted template reset-rootfs failed: %v", err)
+	}
+	var notFoundErr struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(r3.Body).Decode(&notFoundErr)
+	r3.Body.Close()
+	if r3.StatusCode != http.StatusNotFound || notFoundErr.Code != 404 {
+		t.Fatalf("expected 404 JSON error when template deleted, got status=%d body=%+v", r3.StatusCode, notFoundErr)
+	}
+	box3, _ := kc.GetPodBox(context.Background(), "cubepod-workloads", sbx.SandboxID)
+	if box3.Metadata.Annotations["cubepod.io/resolved-image"] != v2Img || box3.Status.ObservedRootfsGen != 3 {
+		t.Fatalf("expected old state preserved on failed refresh, got gen=%d img=%q",
+			box3.Status.ObservedRootfsGen, box3.Metadata.Annotations["cubepod.io/resolved-image"])
+	}
+}

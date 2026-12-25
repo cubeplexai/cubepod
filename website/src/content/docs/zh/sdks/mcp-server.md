@@ -82,6 +82,7 @@ flowchart LR
 | 参数 | 类型 | 必填 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `sandboxID` | `string` | **是** | 目标沙箱 ID。 |
+| `refreshImage` | `boolean` | 否 | *vNEXT 新增*：为 `true` 时清除已固定镜像并从沙箱模板重新解析最新镜像（默认：`false`）。 |
 
 ### 8. `cubepod_delete_sandbox`
 永久终止并删除指定 CubePod 沙箱。

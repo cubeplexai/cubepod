@@ -26,6 +26,7 @@ const (
 	PodBoxEventReasonIdlePaused       = "IdlePaused"
 	PodBoxEventReasonPausedTTLExpired = "PausedTTLExpired"
 	PodBoxEventReasonDeleted          = "PodBoxDeleted"
+	PodBoxEventReasonImageRefreshed   = "ImageRefreshed"
 
 	podBoxEventTimeout = 2 * time.Second
 )

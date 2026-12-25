@@ -86,6 +86,11 @@ class TestAsyncCubePod(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             if method == "POST" and url_str.endswith("/sandboxes/cpod-test-1/reset-rootfs"):
+                gen = 2
+                if request.content:
+                    body = json.loads(request.content.decode())
+                    if body.get("refresh_image") is True:
+                        gen = 3
                 return httpx.Response(
                     200,
                     json={
@@ -93,7 +98,7 @@ class TestAsyncCubePod(unittest.IsolatedAsyncioTestCase):
                         "templateID": "cubeplex-desktop",
                         "state": "Running",
                         "envdPort": 49983,
-                        "rootfsGeneration": 2,
+                        "rootfsGeneration": gen,
                     },
                 )
             if method == "POST" and url_str.endswith("/sandboxes/cpod-test-1/fork"):
@@ -149,6 +154,9 @@ class TestAsyncCubePod(unittest.IsolatedAsyncioTestCase):
 
             reset = await client.reset_rootfs("cpod-test-1")
             self.assertEqual(reset.rootfs_generation, 2)
+
+            reset_refreshed = await client.reset_rootfs("cpod-test-1", refresh_image=True)
+            self.assertEqual(reset_refreshed.rootfs_generation, 3)
 
             forked = await client.fork("cpod-test-1")
             self.assertEqual(forked.sandbox_id, "cpod-test-1-fork")
@@ -741,7 +749,10 @@ class TestSyncCubePod(unittest.TestCase):
             if method == "POST" and url_str.endswith("/sandboxes/cpod-sync-1/connect"):
                 return httpx.Response(200, json={"sandboxID": "cpod-sync-1", "templateID": "cubeplex-desktop", "state": "Running"})
             if method == "POST" and url_str.endswith("/sandboxes/cpod-sync-1/reset-rootfs"):
-                return httpx.Response(200, json={"sandboxID": "cpod-sync-1", "templateID": "cubeplex-desktop", "state": "Running", "rootfsGeneration": 2})
+                gen = 2
+                if request.content and json.loads(request.content.decode()).get("refresh_image") is True:
+                    gen = 3
+                return httpx.Response(200, json={"sandboxID": "cpod-sync-1", "templateID": "cubeplex-desktop", "state": "Running", "rootfsGeneration": gen})
             if method == "POST" and url_str.endswith("/sandboxes/cpod-sync-1/fork"):
                 return httpx.Response(201, json={"sandboxID": "cpod-sync-fork", "templateID": "cubeplex-desktop", "state": "Running"})
             if method == "POST" and url_str.endswith("/sandboxes/cpod-sync-1/timeout"):
@@ -795,7 +806,8 @@ class TestSyncCubePod(unittest.TestCase):
 
             client.pause("cpod-sync-1")
             client.connect("cpod-sync-1")
-            client.reset_rootfs("cpod-sync-1")
+            self.assertEqual(client.reset_rootfs("cpod-sync-1").rootfs_generation, 2)
+            self.assertEqual(client.reset_rootfs("cpod-sync-1", refresh_image=True).rootfs_generation, 3)
             client.fork("cpod-sync-1")
             client.renew_timeout("cpod-sync-1", 3600)
             client.acquire_lease("cpod-sync-1", 300)
