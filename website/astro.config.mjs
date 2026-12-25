@@ -310,6 +310,7 @@ export default defineConfig({
           label: 'Changelog',
           translations: { 'zh-CN': '更新日志' },
           items: [
+            { label: '0.8.7', slug: 'changelog/0.8.7' },
             { label: '0.8.6', slug: 'changelog/0.8.6' },
             { label: '0.8.5', slug: 'changelog/0.8.5' },
             { label: '0.8.4', slug: 'changelog/0.8.4' },

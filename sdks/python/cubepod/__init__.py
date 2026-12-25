@@ -33,7 +33,7 @@ from .models import (
 )
 from .sync_client import CubePod, SyncCubePod
 
-__version__ = "0.8.6"
+__version__ = "0.8.7"
 
 __all__ = [
     "__version__",
