@@ -5,7 +5,7 @@ description: 零依赖 TypeScript 与 Node.js 20+ SDK（cubepod），提供面�
 
 CubePod 官方 TypeScript / JavaScript SDK（`cubepod`）是一款**零运行时依赖**的纯 ESM 库，完全基于 Web 与 Node.js 20+ 标准 API（`fetch`、`ReadableStream`、`TextDecoder`、`Headers`、`URLSearchParams` 与 `CompressionStream`）实现，自带完整 `.d.ts` 类型定义，适用于 Node.js 20+、Deno、Bun 与现代边缘运行时。
 
-- **包名**：`cubepod`（`0.8.5`，Apache-2.0）
+- **包名**：`cubepod`（`0.8.6`，Apache-2.0）
 - **模块格式**：原生 ESM（`"type": "module"`）
 - **运行环境**：`node >= 20.0.0`
 
@@ -80,7 +80,7 @@ await resumed.acquireLease(600);
 await resumed.refresh();
 
 // 清空 RootFS Upper 层修改，同时完好保留 /workspace
-// 传入 { refreshImage: true }（vNEXT 新增）可同时升级到最新模板镜像
+// 传入 { refreshImage: true }（v0.8.6 新增）可同时升级到最新模板镜像
 await resumed.resetRootfs();
 
 // 对 RootFS 与 Workspace 双卷执行约 1 秒的写时复制（CoW）克隆

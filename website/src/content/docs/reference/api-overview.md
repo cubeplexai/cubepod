@@ -3,7 +3,7 @@ title: API Overview
 description: Complete HTTP, SSE, NDJSON, Connect-RPC, WebSocket/WebRTC Panel Proxy, and Template Build API reference grounded in api/openapi/cubepod-v1.yaml and pkg/gateway.
 ---
 
-The CubePod Gateway (`cmd/cubepod-gateway`) exposes an **E2B-compatible superset** HTTP/streaming API documented in `api/openapi/cubepod-v1.yaml` (OpenAPI `3.1.0`, spec version `0.8.5`). All official SDKs ([Python](/sdks/python/), [TypeScript](/sdks/typescript/), [Go & CLI](/sdks/go-and-cli/)) communicate with this Gateway surface.
+The CubePod Gateway (`cmd/cubepod-gateway`) exposes an **E2B-compatible superset** HTTP/streaming API documented in `api/openapi/cubepod-v1.yaml` (OpenAPI `3.1.0`, spec version `0.8.6`). All official SDKs ([Python](/sdks/python/), [TypeScript](/sdks/typescript/), [Go & CLI](/sdks/go-and-cli/)) communicate with this Gateway surface.
 
 For interactive schema exploration and copy-paste request testing, open the [Interactive API Reference](/api/) or fetch the raw OpenAPI YAML at [`/openapi.yaml`](/openapi.yaml) (also served live by every running Gateway at `GET /openapi.yaml`). For LLM agents ingesting CubePod documentation, fetch [`/llms.txt`](/llms.txt) or [`/llms-full.txt`](/llms-full.txt).
 
@@ -29,7 +29,7 @@ For interactive schema exploration and copy-paste request testing, open the [Int
 | `POST /sandboxes/{id}/timeout` | Set/extend sandbox timeout | Body: `{ "timeoutSeconds": <int> }` |
 | `POST /sandboxes/{id}/refreshes` | Refresh lease / extend TTL (E2B alias) | Body: `{ "duration": <int> }` |
 | `POST /sandboxes/{id}/lease` | Renew sandbox TTL lease | Body: lease duration / TTL |
-| `POST /sandboxes/{id}/reset-rootfs` | Increment `rootfsGeneration` to clear OS rootfs while keeping `/workspace` intact | Optional JSON body `{ "refresh_image": true }` (*Added in vNEXT*, default `false`) clears the pinned resolved image and re-resolves the latest image from `templateRef` |
+| `POST /sandboxes/{id}/reset-rootfs` | Increment `rootfsGeneration` to clear OS rootfs while keeping `/workspace` intact | Optional JSON body `{ "refresh_image": true }` (*Added in v0.8.6*, default `false`) clears the pinned resolved image and re-resolves the latest image from `templateRef` |
 | `POST /sandboxes/{id}/fork` *(Changed in v0.6.0)* | Clone sandbox via CSI (`pvc-clone` or `snapshot` mode) / reflink into an independent child sandbox | Optional fork parameters |
 | `GET /sandboxes/{sandboxID}/metrics` *(Added in v0.6.0)* | Fetch time-series `SandboxMetric` snapshots for one sandbox | Query: `start`, `end` (Unix seconds or RFC3339), `autoResume` (`true` default; `false` reads cached ring buffer) |
 | `GET /sandboxes/metrics` *(Added in v0.6.0)* | Fetch latest `SandboxMetric` snapshot per sandbox | Query: `sandboxIds` (comma-separated or repeated); returns `{"sandboxes": {...}}` without waking paused sandboxes |

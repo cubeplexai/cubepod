@@ -248,7 +248,7 @@ cubepod mcp    # Starts MCP JSON-RPC 2.0 server over stdio
 | `cubepod sandbox archive-sync <id> <dest> <localdir>` | Sync a local directory into `<dest>` via atomic `tar.gz` extraction. |
 | `cubepod sandbox pause <id>` | Pause compute (`0` CPU/RAM) while retaining persistent PVCs. |
 | `cubepod sandbox connect <id>` | Auto-resume a paused sandbox to `Running`. |
-| `cubepod sandbox reset-rootfs <id> [--refresh-image]` | Reset RootFS Upper while keeping `/workspace` intact. Pass `--refresh-image` (*Added in vNEXT*) to re-resolve the latest image from the sandbox's template instead of keeping the pinned image. |
+| `cubepod sandbox reset-rootfs <id> [--refresh-image]` | Reset RootFS Upper while keeping `/workspace` intact. Pass `--refresh-image` (*Added in v0.8.6*) to re-resolve the latest image from the sandbox's template instead of keeping the pinned image. |
 | `cubepod sandbox fork <id>` | Create a ~1s CoW clone of both volumes. |
 | `cubepod sandbox delete <id>` | Terminate and delete a sandbox. |
 
