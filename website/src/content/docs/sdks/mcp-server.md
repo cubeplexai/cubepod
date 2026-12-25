@@ -82,7 +82,7 @@ Reset the persistent RootFS Upper layer of a sandbox while preserving `/workspac
 | Parameter | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `sandboxID` | `string` | **Yes** | Target sandbox ID. |
-| `refreshImage` | `boolean` | No | *Added in vNEXT*: When `true`, clears the pinned resolved image and re-resolves the latest image from the sandbox's template (default: `false`). |
+| `refreshImage` | `boolean` | No | *Added in v0.8.6*: When `true`, clears the pinned resolved image and re-resolves the latest image from the sandbox's template (default: `false`). |
 
 ### 8. `cubepod_delete_sandbox`
 Permanently terminate and delete a CubePod sandbox.

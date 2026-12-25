@@ -3,7 +3,7 @@ title: API 概览
 description: 基于 api/openapi/cubepod-v1.yaml 与 pkg/gateway 的完整 HTTP、SSE、NDJSON、Connect-RPC、WebSocket/WebRTC Panel 代理与模板构建接口总览。
 ---
 
-CubePod Gateway（`cmd/cubepod-gateway`）对外提供一套**兼容 E2B 的超集** HTTP 与流式接口，权威契约定义在 `api/openapi/cubepod-v1.yaml`（OpenAPI `3.1.0`，规范版本 `0.8.5`）。所有官方 SDK（[Python](/zh/sdks/python/)、[TypeScript](/zh/sdks/typescript/) 与 [Go 与 CLI](/zh/sdks/go-and-cli/)）均基于这一网关接口层构建。
+CubePod Gateway（`cmd/cubepod-gateway`）对外提供一套**兼容 E2B 的超集** HTTP 与流式接口，权威契约定义在 `api/openapi/cubepod-v1.yaml`（OpenAPI `3.1.0`，规范版本 `0.8.6`）。所有官方 SDK（[Python](/zh/sdks/python/)、[TypeScript](/zh/sdks/typescript/) 与 [Go 与 CLI](/zh/sdks/go-and-cli/)）均基于这一网关接口层构建。
 
 如需在线交互调试或查看完整 Schema，请访问[交互式 API 参考](/zh/api/)或下载原始 OpenAPI YAML 文件 [`/openapi.yaml`](/openapi.yaml)（运行中的 Gateway 同样通过 `GET /openapi.yaml` 实时提供该规范）。AI 工具或文档检索代理也可直接拉取 [`/llms.txt`](/llms.txt) 或 [`/llms-full.txt`](/llms-full.txt)。
 
@@ -29,7 +29,7 @@ CubePod Gateway（`cmd/cubepod-gateway`）对外提供一套**兼容 E2B 的超�
 | `POST /sandboxes/{id}/timeout` | 设置或延长沙箱超时时间 | 请求体：`{ "timeoutSeconds": <int> }` |
 | `POST /sandboxes/{id}/refreshes` | 刷新租约与延长 TTL（E2B 兼容别名） | 请求体：`{ "duration": <int> }` |
 | `POST /sandboxes/{id}/lease` | 续期沙箱独占租约 | 请求体：租约时长 / TTL |
-| `POST /sandboxes/{id}/reset-rootfs` | 递增 `rootfsGeneration` 清空 OS RootFS 层，同时完好保留 `/workspace` | 可选 JSON 请求体 `{ "refresh_image": true }`（*vNEXT 新增*，默认 `false`）用于清除已固定镜像并从 `templateRef` 重新解析最新镜像 |
+| `POST /sandboxes/{id}/reset-rootfs` | 递增 `rootfsGeneration` 清空 OS RootFS 层，同时完好保留 `/workspace` | 可选 JSON 请求体 `{ "refresh_image": true }`（*v0.8.6 新增*，默认 `false`）用于清除已固定镜像并从 `templateRef` 重新解析最新镜像 |
 | `POST /sandboxes/{id}/fork` *(v0.6.0 变更)* | 通过 CSI（`pvc-clone` 或 `snapshot` 模式）/ reflink 克隆出独立的子沙箱 | 可选分支参数 |
 | `GET /sandboxes/{sandboxID}/metrics` *(v0.6.0 新增)* | 查询单个沙箱的时间序列 `SandboxMetric` 快照 | 查询参数：`start`、`end`（Unix 秒或 RFC3339）、`autoResume`（默认 `true`；`false` 仅读取缓存环形缓冲） |
 | `GET /sandboxes/metrics` *(v0.6.0 新增)* | 批量查询多个沙箱的最新 `SandboxMetric` 快照 | 查询参数：`sandboxIds`（逗号分隔或重复参数）；返回 `{"sandboxes": {...}}`，不会唤醒暂停沙箱 |

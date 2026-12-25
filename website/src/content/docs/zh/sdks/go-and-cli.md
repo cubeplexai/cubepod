@@ -248,7 +248,7 @@ cubepod mcp    # 通过 stdio 启动 MCP JSON-RPC 2.0 服务端
 | `cubepod sandbox archive-sync <id> <dest> <localdir>` | 将本地目录打包为 `tar.gz` 原子同步至 `<dest>`。 |
 | `cubepod sandbox pause <id>` | 暂停计算资源（`0` CPU/内存），保留持久 PVC。 |
 | `cubepod sandbox connect <id>` | 自动将已暂停的沙箱唤醒恢复至 `Running`。 |
-| `cubepod sandbox reset-rootfs <id> [--refresh-image]` | 重置 RootFS Upper 层，同时完好保留 `/workspace`。传入 `--refresh-image`（*vNEXT 新增*）可从模板重新解析最新镜像，而非继续沿用已固定的镜像。 |
+| `cubepod sandbox reset-rootfs <id> [--refresh-image]` | 重置 RootFS Upper 层，同时完好保留 `/workspace`。传入 `--refresh-image`（*v0.8.6 新增*）可从模板重新解析最新镜像，而非继续沿用已固定的镜像。 |
 | `cubepod sandbox fork <id>` | 对双卷执行约 1 秒的写时复制（CoW）克隆。 |
 | `cubepod sandbox delete <id>` | 终止并删除沙箱。 |
 

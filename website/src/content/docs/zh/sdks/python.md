@@ -5,7 +5,7 @@ description: 面向持久化 MicroVM 沙箱的异步优先与同步 Python 客�
 
 CubePod 官方 Python SDK（`cubepod`）针对 CubePod 控制面与数据面 HTTP API 同时提供**异步优先**（`AsyncCubePod`）和**同步**（`CubePod` / `SyncCubePod`）两套客户端。
 
-- **包名**：`cubepod`（`0.8.5`，Apache-2.0）
+- **包名**：`cubepod`（`0.8.6`，Apache-2.0）
 - **Python 版本**：`>= 3.11`，内置完整 `py.typed` 类型注解
 - **运行时依赖**：`httpx >= 0.27.0`
 
@@ -91,7 +91,7 @@ await client.pause(box.sandbox_id)
 await client.connect(box.sandbox_id)
 
 # 清空 RootFS Upper 变更（如修复损坏的 apt/pip 状态），同时完好保留 /workspace
-# 传入 refresh_image=True（vNEXT 新增）可同时升级到最新模板镜像
+# 传入 refresh_image=True（v0.8.6 新增）可同时升级到最新模板镜像
 await client.reset_rootfs(box.sandbox_id, refresh_image=False)
 
 # ~1s 内对 RootFS 与 Workspace 双卷执行写时复制（CoW）克隆

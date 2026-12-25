@@ -5,7 +5,7 @@ description: Zero-dependency TypeScript and Node.js 20+ SDK (cubepod) with high-
 
 The official CubePod TypeScript / JavaScript SDK (`cubepod`) is a **zero-dependency** ESM library built exclusively on Web and Node.js 20+ standard APIs (`fetch`, `ReadableStream`, `TextDecoder`, `Headers`, `URLSearchParams`, and `CompressionStream`). It ships complete `.d.ts` type declarations and runs on Node.js 20+, Deno, Bun, and modern edge runtimes.
 
-- **Package**: `cubepod` (`0.8.5`, Apache-2.0)
+- **Package**: `cubepod` (`0.8.6`, Apache-2.0)
 - **Module format**: Native ESM (`"type": "module"`)
 - **Engines**: `node >= 20.0.0`
 
@@ -80,7 +80,7 @@ await resumed.acquireLease(600);
 await resumed.refresh();
 
 // Wipe RootFS Upper changes while keeping /workspace intact
-// Pass { refreshImage: true } (Added in vNEXT) to also re-resolve the latest template image
+// Pass { refreshImage: true } (Added in v0.8.6) to also re-resolve the latest template image
 await resumed.resetRootfs();
 
 // ~1s Copy-on-Write clone of both RootFS and Workspace volumes
