@@ -179,7 +179,7 @@ export class Sandbox {
   /**
    * Reset RootFS Upper to a clean base image while keeping `/workspace` intact.
    *
-   * @param {import('./client.d.ts').RequestOptions} [options]
+   * @param {import('./client.d.ts').ResetRootfsOptions} [options]
    * @returns {Promise<import('./client.d.ts').SandboxInfo>}
    */
   async resetRootfs(options = {}) {

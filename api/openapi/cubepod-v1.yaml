@@ -400,7 +400,7 @@ paths:
       tags:
         - Sandboxes
       summary: Reset RootFS
-      description: Reset the persistent RootFS Upper PVC to a clean Base Image state while preserving /workspace
+      description: Reset the persistent RootFS Upper PVC to a clean Base Image state while preserving /workspace. By default, the sandbox stays pinned to its resolved image unless `refresh_image` is set to `true`.
       operationId: resetRootfs
       parameters:
         - name: sandboxID
@@ -408,6 +408,17 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_image:
+                  type: boolean
+                  default: false
+                  description: When true, clears the sandbox's pinned resolved image and re-resolves the latest image from its templateRef before rebuilding the RootFS pod.
       responses:
         "200":
           description: RootFS reset complete, /workspace intact
@@ -415,6 +426,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SandboxInfo"
+        "400":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Sandbox or template not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Sandbox is terminated or template is not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /sandboxes/{sandboxID}/fork:
     post:

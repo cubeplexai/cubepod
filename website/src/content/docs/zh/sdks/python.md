@@ -91,7 +91,8 @@ await client.pause(box.sandbox_id)
 await client.connect(box.sandbox_id)
 
 # 清空 RootFS Upper 变更（如修复损坏的 apt/pip 状态），同时完好保留 /workspace
-await client.reset_rootfs(box.sandbox_id)
+# 传入 refresh_image=True（vNEXT 新增）可同时升级到最新模板镜像
+await client.reset_rootfs(box.sandbox_id, refresh_image=False)
 
 # ~1s 内对 RootFS 与 Workspace 双卷执行写时复制（CoW）克隆
 child = await client.fork(

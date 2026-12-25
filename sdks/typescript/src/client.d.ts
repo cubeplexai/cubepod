@@ -2,6 +2,11 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+export interface ResetRootfsOptions extends RequestOptions {
+  /** When true, clears the pinned resolved image and re-resolves the latest image from templateRef. */
+  refreshImage?: boolean;
+}
+
 export interface CubePodClientOptions {
   baseUrl?: string;
   apiKey?: string;
@@ -574,7 +579,7 @@ export class CubePodClient {
   setSandboxTimeout(sandboxId: string, timeoutSeconds?: number, options?: RequestOptions): Promise<SandboxInfo>;
   refreshSandbox(sandboxId: string, durationSeconds?: number, options?: RequestOptions): Promise<void>;
   acquireLease(sandboxId: string, leaseSeconds?: number, options?: RequestOptions): Promise<SandboxInfo>;
-  resetRootfs(sandboxId: string, options?: RequestOptions): Promise<SandboxInfo>;
+  resetRootfs(sandboxId: string, options?: ResetRootfsOptions): Promise<SandboxInfo>;
   forkSandbox(sandboxId: string, forkOptions?: ForkSandboxOptions, options?: RequestOptions): Promise<SandboxInfo>;
   deleteSandbox(sandboxId: string, deleteOptions?: DeleteSandboxOptions, options?: RequestOptions): Promise<void>;
   getEndpointHost(sandboxId: string, port: number, options?: RequestOptions): Promise<EndpointHost>;

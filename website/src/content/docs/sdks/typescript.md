@@ -80,6 +80,7 @@ await resumed.acquireLease(600);
 await resumed.refresh();
 
 // Wipe RootFS Upper changes while keeping /workspace intact
+// Pass { refreshImage: true } (Added in vNEXT) to also re-resolve the latest template image
 await resumed.resetRootfs();
 
 // ~1s Copy-on-Write clone of both RootFS and Workspace volumes

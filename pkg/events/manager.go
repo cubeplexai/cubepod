@@ -90,10 +90,11 @@ type ExecutionData struct {
 
 // EventData carries optional E2B lifecycle context.
 type EventData struct {
-	PauseMode  string         `json:"pause_mode,omitempty"`
-	ResumeMode string         `json:"resume_mode,omitempty"`
-	Execution  *ExecutionData `json:"execution,omitempty"`
-	Reason     string         `json:"reason,omitempty"`
+	PauseMode     string         `json:"pause_mode,omitempty"`
+	ResumeMode    string         `json:"resume_mode,omitempty"`
+	Execution     *ExecutionData `json:"execution,omitempty"`
+	Reason        string         `json:"reason,omitempty"`
+	ResolvedImage string         `json:"resolved_image,omitempty"`
 }
 
 // LifecycleEvent matches E2B's v1 Sandbox Lifecycle Webhook payload schema.

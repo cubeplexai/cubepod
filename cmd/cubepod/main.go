@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -50,7 +51,7 @@ Commands:
   sandbox archive-sync <id> <dest> <localdir> Sync local directory to sandbox via tar.gz
   sandbox pause <id>                          Pause sandbox compute (retain PVCs)
   sandbox connect <id>                        Resume and connect to sandbox
-  sandbox reset-rootfs <id>                   Reset RootFS Upper (preserve /workspace)
+  sandbox reset-rootfs <id> [--refresh-image] Reset RootFS Upper (preserve /workspace)
   sandbox fork <id>                           Create a 1-second CoW clone of sandbox
   sandbox delete <id>                         Permanently terminate and delete sandbox
   warmpool create <name> [flags]              Create or scale a PodWarmPool
@@ -348,10 +349,32 @@ func handleSandbox(ctx context.Context, c *client.Client, args []string, jsonOut
 		})
 
 	case "reset-rootfs":
-		if len(rest) < 1 {
-			fatal(fmt.Errorf("usage: cubepod sandbox reset-rootfs <sandbox-id>"))
+		var sandboxID string
+		var refreshImage bool
+		for _, arg := range rest {
+			switch arg {
+			case "--refresh-image", "-refresh-image":
+				refreshImage = true
+			default:
+				if strings.HasPrefix(arg, "--refresh-image=") {
+					v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--refresh-image="))
+					if err != nil {
+						fatal(fmt.Errorf("invalid --refresh-image value: %w", err))
+					}
+					refreshImage = v
+				} else if strings.HasPrefix(arg, "-") {
+					fatal(fmt.Errorf("unknown flag %q\nusage: cubepod sandbox reset-rootfs <sandbox-id> [--refresh-image]", arg))
+				} else if sandboxID == "" {
+					sandboxID = arg
+				} else {
+					fatal(fmt.Errorf("usage: cubepod sandbox reset-rootfs <sandbox-id> [--refresh-image]"))
+				}
+			}
 		}
-		sb, err := c.ResetRootFS(ctx, rest[0])
+		if sandboxID == "" {
+			fatal(fmt.Errorf("usage: cubepod sandbox reset-rootfs <sandbox-id> [--refresh-image]"))
+		}
+		sb, err := c.ResetRootFSWithOptions(ctx, sandboxID, client.ResetRootFSOptions{RefreshImage: refreshImage})
 		if err != nil {
 			fatal(err)
 		}

@@ -175,12 +175,19 @@ func TestClient_AllMethods(t *testing.T) {
 
 	mux.HandleFunc("POST /sandboxes/{id}/reset-rootfs", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
+		gen := int64(2)
+		var body struct {
+			RefreshImage bool `json:"refresh_image"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.RefreshImage {
+			gen = 3
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(client.SandboxRecord{
 			SandboxID:        id,
 			TemplateID:       "cubeplex-desktop",
 			State:            "Running",
-			RootfsGeneration: 2,
+			RootfsGeneration: gen,
 		})
 	})
 
@@ -401,6 +408,11 @@ func TestClient_AllMethods(t *testing.T) {
 	sbReset, err := c.ResetRootFS(ctx, "cpod-123")
 	if err != nil || sbReset.RootfsGeneration != 2 {
 		t.Fatalf("ResetRootFS failed: %v", err)
+	}
+
+	sbResetRefresh, err := c.ResetRootFSWithOptions(ctx, "cpod-123", client.ResetRootFSOptions{RefreshImage: true})
+	if err != nil || sbResetRefresh.RootfsGeneration != 3 {
+		t.Fatalf("ResetRootFSWithOptions(RefreshImage=true) failed: rec=%+v err=%v", sbResetRefresh, err)
 	}
 
 	sbFork, err := c.ForkSandbox(ctx, "cpod-123")

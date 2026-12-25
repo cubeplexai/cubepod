@@ -507,9 +507,30 @@ func (c *Client) ConnectSandbox(ctx context.Context, sandboxID string) (*Sandbox
 	return &record, nil
 }
 
+// ResetRootFSOptions configures optional behavior for ResetRootFSWithOptions.
+type ResetRootFSOptions struct {
+	// RefreshImage clears the sandbox's pinned resolved image and re-resolves
+	// the latest image from its templateRef before rebuilding the RootFS pod.
+	RefreshImage bool `json:"refresh_image,omitempty"`
+}
+
 // ResetRootFS resets the persistent RootFS Upper volume while preserving /workspace.
 func (c *Client) ResetRootFS(ctx context.Context, sandboxID string) (*SandboxRecord, error) {
-	req, err := c.newRequest(ctx, http.MethodPost, fmt.Sprintf("/sandboxes/%s/reset-rootfs", sandboxID), nil)
+	return c.ResetRootFSWithOptions(ctx, sandboxID, ResetRootFSOptions{})
+}
+
+// ResetRootFSWithOptions resets the persistent RootFS Upper volume while preserving /workspace,
+// with optional controls such as RefreshImage.
+func (c *Client) ResetRootFSWithOptions(ctx context.Context, sandboxID string, opts ResetRootFSOptions) (*SandboxRecord, error) {
+	var body io.Reader
+	if opts.RefreshImage {
+		raw, err := json.Marshal(opts)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, fmt.Sprintf("/sandboxes/%s/reset-rootfs", sandboxID), body)
 	if err != nil {
 		return nil, err
 	}

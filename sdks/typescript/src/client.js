@@ -591,14 +591,18 @@ export class CubePodClient {
    * Reset the persistent RootFS Upper PVC to a clean Base Image while preserving `/workspace`.
    *
    * @param {string} sandboxId
-   * @param {import('./client.d.ts').RequestOptions} [options]
+   * @param {import('./client.d.ts').ResetRootfsOptions} [options]
    * @returns {Promise<import('./client.d.ts').SandboxInfo>}
    */
   async resetRootfs(sandboxId, options = {}) {
+    const reqOpts = { signal: options.signal, sandboxId };
+    if (options.refreshImage) {
+      reqOpts.json = { refresh_image: true };
+    }
     const resp = await this._request(
       'POST',
       `/sandboxes/${encodeURIComponent(sandboxId)}/reset-rootfs`,
-      { signal: options.signal, sandboxId },
+      reqOpts,
     );
     const data = await readJsonOrUndefined(resp);
     return normalizeSandboxInfo(data ?? {});
