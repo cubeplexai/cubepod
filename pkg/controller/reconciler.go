@@ -2489,6 +2489,9 @@ func (r *Reconciler) ReconcileWithTimings(ctx context.Context, name string, spec
 	r.mu.Lock()
 	r.boxes[name] = &cp
 	r.specs[name] = spec
+	if effectiveImage != "" {
+		r.resolvedImages[name] = effectiveImage
+	}
 	anns := r.podBoxAnnotationsLocked(name, effectiveImage)
 	if anns != nil {
 		r.boxAnnotations[name] = maps.Clone(anns)
@@ -2513,7 +2516,12 @@ func (r *Reconciler) ReconcileWithTimings(ctx context.Context, name string, spec
 	_ = runParallel(
 		func() error {
 			if kc != nil {
-				_ = kc.UpsertPodBox(ctx, box)
+				if upsertErr := kc.UpsertPodBox(ctx, box); upsertErr != nil {
+					slog.Warn("failed to persist PodBox after Reconcile",
+						"podBox", name,
+						"err", upsertErr,
+					)
+				}
 			}
 			return nil
 		},
@@ -2583,6 +2591,9 @@ func (r *Reconciler) persistFailedTransition(
 	r.mu.Lock()
 	r.boxes[name] = &cpErr
 	r.specs[name] = spec
+	if effectiveImage != "" {
+		r.resolvedImages[name] = effectiveImage
+	}
 	annsErr := r.podBoxAnnotationsLocked(name, effectiveImage)
 	if annsErr != nil {
 		r.boxAnnotations[name] = maps.Clone(annsErr)
