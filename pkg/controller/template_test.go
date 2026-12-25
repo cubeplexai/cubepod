@@ -2560,3 +2560,89 @@ func TestReconcile_RefreshImageOnResetRootfs(t *testing.T) {
 		t.Fatalf("expected OCI image unchanged, got %q", got)
 	}
 }
+
+type syncDuringEnsurePodKubeClient struct {
+	*controller.MemoryKubeClient
+	onEnsurePod func(ctx context.Context)
+}
+
+func (c *syncDuringEnsurePodKubeClient) EnsurePod(ctx context.Context, pod controller.PodManifest) (string, error) {
+	if c.onEnsurePod != nil {
+		c.onEnsurePod(ctx)
+	}
+	return c.MemoryKubeClient.EnsurePod(ctx, pod)
+}
+
+func TestReconcile_RefreshImagePersistsAcrossConcurrentSyncFromKube(t *testing.T) {
+	ctx := context.Background()
+	mem := controller.NewMemoryKubeClient()
+	kc := &syncDuringEnsurePodKubeClient{MemoryKubeClient: mem}
+	r := controller.NewReconciler(
+		controller.WithE2BTemplateAPI(true),
+		controller.WithTemplateBuildEnabled(true),
+		controller.WithKubeClient(kc),
+		controller.WithNamespace("cubepod-workloads"),
+	)
+
+	// 1. Create and build template v1 -> provision sandbox pinned to v1.
+	resp1, err := r.CreateTemplate(ctx, controller.CreateTemplateRequest{Name: "sync-race-app"}, "")
+	if err != nil {
+		t.Fatalf("CreateTemplate v1 failed: %v", err)
+	}
+	if err := r.StartBuild(ctx, resp1.TemplateID, resp1.BuildID, controller.StartBuildRequest{
+		FromImage: "alpine:3.19",
+	}); err != nil {
+		t.Fatalf("StartBuild v1 failed: %v", err)
+	}
+	spec := v1alpha1.PodBoxSpec{
+		TemplateRef:      resp1.TemplateID,
+		DesiredState:     v1alpha1.DesiredStateRunning,
+		RootfsGeneration: 1,
+	}
+	if _, err := r.Reconcile(ctx, "box-sync-race", spec); err != nil {
+		t.Fatalf("initial Reconcile failed: %v", err)
+	}
+
+	// 2. Rebuild template to v2.
+	resp2, err := r.CreateTemplate(ctx, controller.CreateTemplateRequest{Name: "sync-race-app"}, "")
+	if err != nil {
+		t.Fatalf("CreateTemplate v2 failed: %v", err)
+	}
+	if err := r.StartBuild(ctx, resp2.TemplateID, resp2.BuildID, controller.StartBuildRequest{
+		FromImage: "alpine:3.20",
+	}); err != nil {
+		t.Fatalf("StartBuild v2 failed: %v", err)
+	}
+
+	// 3. Simulate a concurrent SyncFromKube running while EnsurePod is waiting for the new Pod
+	//    (before Reconcile calls UpsertPodBox). SyncFromKube reads the old v1 annotation from K8s.
+	syncCalled := false
+	kc.onEnsurePod = func(ctx context.Context) {
+		if !syncCalled {
+			syncCalled = true
+			if _, syncErr := r.SyncFromKube(ctx); syncErr != nil {
+				t.Errorf("concurrent SyncFromKube failed: %v", syncErr)
+			}
+		}
+	}
+
+	spec.RootfsGeneration = 2
+	if _, err := r.Reconcile(ctx, "box-sync-race", spec, controller.WithRefreshImage(true)); err != nil {
+		t.Fatalf("Reconcile with refresh_image=true failed: %v", err)
+	}
+	if !syncCalled {
+		t.Fatalf("expected SyncFromKube hook to fire during EnsurePod")
+	}
+
+	// Both the persisted PodBox annotation and in-memory resolved image must be v2.
+	box, err := mem.GetPodBox(ctx, "cubepod-workloads", "box-sync-race")
+	if err != nil {
+		t.Fatalf("GetPodBox failed: %v", err)
+	}
+	if got := box.Metadata.Annotations["cubepod.io/resolved-image"]; got != "alpine:3.20" {
+		t.Fatalf("expected persisted PodBox annotation cubepod.io/resolved-image=alpine:3.20 after concurrent SyncFromKube, got %q", got)
+	}
+	if got := r.ResolvedImage("box-sync-race"); got != "alpine:3.20" {
+		t.Fatalf("expected in-memory ResolvedImage=alpine:3.20, got %q", got)
+	}
+}
